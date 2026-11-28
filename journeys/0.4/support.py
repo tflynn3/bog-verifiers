@@ -125,7 +125,7 @@ class Browser:
             "--headless", "--remote-debugging-pipe", "--no-sandbox", "--disable-dev-shm-usage",
             f"--user-data-dir={Path(profile).resolve()}", "--no-first-run", "--no-default-browser-check",
             "--disable-background-networking", "--disable-component-update", "--disable-extensions",
-            "--disable-crashpad-for-testing", "--disable-quic",
+            "--disable-quic",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             # Send all other traffic to a closed loopback proxy and disable implicit bypasses.
             "--proxy-server=http://127.0.0.1:1", f"--proxy-bypass-list=<-loopback>;{self.origin}",
