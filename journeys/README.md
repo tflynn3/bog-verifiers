@@ -39,8 +39,13 @@ SLIPWAY_PARAM_BRANCH=main SLIPWAY_PARAM_COMMIT=<sha> /verifier/verify.sh
 A failure reports `<journey ID>: expected ...; observed ...` and never test source. bog-conductor
 turns that into the outcome's status and the builders' brief.
 
-The 0.2 journeys require Linux and have a 120-second budget each. For O1/J1, use local storage for
-the journey work directory and delegate a writable cgroup v2 parent with the memory controller
-enabled for its children. Set `SLIPWAY_PARAM_JOURNEY_CGROUP_PARENT` if the delegated parent is
-outside the verifier's current cgroup ancestry. For O2/J1, the verifier needs mount privileges in
-its mount namespace so it can mount and unmount a private 8 MiB tmpfs under the work directory.
+The 0.2 journeys require Linux and have a 120-second budget each. For native 0.2 O1/J1
+qualification, pass `--native` immediately after the script path and set
+`SLIPWAY_PARAM_JOURNEY_CGROUP_PARENT` to a writable delegated cgroup v2 parent with the memory
+controller enabled for its children. Direct invocations report per-start memory metrics and
+identify the default pod path as RSS-only smoke evidence. The 0.2 O2/J1 journey uses the pod's
+existing writable tmpfs for disk exhaustion.
+
+The 0.3 journeys enforce the RC memory limit through Linux `/proc`. The verifier image builds
+and includes the Linux v0.2.0 binary pinned to `73ab42cd636a4b87e75656ca05776f20704dcaf0` for
+O1/J2. During the journey both binaries run locally and use the same data directory.

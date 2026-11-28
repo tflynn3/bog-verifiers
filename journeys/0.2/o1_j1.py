@@ -7,6 +7,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -71,19 +72,13 @@ def live_query(bog, deadline):
 
 
 def proc_peak_rss_bytes(pid):
-    """Read kernel-tracked peak (VmHWM) and current (VmRSS) resident set size from /proc/<pid>/status.
-    Works unprivileged as UID 65532 inside Slipway verifier pods without cgroup delegation."""
     status_path = Path(f"/proc/{pid}/status")
-    peak_kib = 0
-    try:
-        for line in status_path.read_text().splitlines():
-            if line.startswith(("VmHWM:", "VmRSS:")):
-                parts = line.split()
-                if len(parts) >= 2:
-                    peak_kib = max(peak_kib, int(parts[1]))
-    except OSError:
-        return 0
-    return peak_kib * 1024
+    for line in status_path.read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            _, amount, unit = line.split()
+            if unit == "kB":
+                return int(amount) * 1024
+    raise RuntimeError(f"missing readable VmHWM in {status_path}")
 
 
 def check_memory_budget(bog, stage):
@@ -96,6 +91,7 @@ def check_memory_budget(bog, stage):
     expect(peak <= MAX_RSS_BYTES,
            "Bog peak resident memory (VmHWM) <= 268435456 bytes (256 MiB)",
            f"VmHWM={peak} bytes ({peak / (1024 * 1024):.1f} MiB) during {stage}")
+    return peak
 
 
 def ingest_batch(bog, batch, deadline):
@@ -110,68 +106,78 @@ def ingest_batch(bog, batch, deadline):
     check_memory_budget(bog, f"batch {batch + 1}")
 
 
-def optional_delegated_cgroup():
-    """Use delegated cgroup v2 when explicitly supplied; otherwise run unprivileged via /proc VmHWM."""
-    supplied = os.environ.get("SLIPWAY_PARAM_JOURNEY_CGROUP_PARENT")
-    if not supplied:
-        return None
-    parent = Path(supplied)
-    try:
-        if "memory" in (parent / "cgroup.subtree_control").read_text().split():
-            return Path(tempfile.mkdtemp(prefix="bog-journey-", dir=parent))
-    except OSError:
-        return None
-    return None
-
-
 def oom_counts(group):
     events = dict(line.split() for line in (group / "memory.events").read_text().splitlines())
     return {name: int(events[name]) for name in ("oom", "oom_kill")}
 
 
-def journey(args, bog: Bog):
-    active_deadline = args.deadline - 10
-    require_linux()
-    group = optional_delegated_cgroup()
-    initial = None
-    enter_cgroup = None
+@contextmanager
+def contained_start(parent, evidence):
+    if parent is None:
+        yield None
+        return
+    if "memory" not in (parent / "cgroup.subtree_control").read_text().split():
+        raise RuntimeError(f"cgroup v2 parent {parent} has no delegated memory controller")
+    group = Path(tempfile.mkdtemp(prefix="bog-journey-", dir=parent))
     try:
-        if group is not None:
-            (group / "memory.max").write_text(f"{MAX_RSS_BYTES}\n")
-            (group / "memory.swap.max").write_text("0\n")
-            initial = oom_counts(group)
+        for name, limit in (("memory.max", str(MAX_RSS_BYTES)), ("memory.swap.max", "0")):
+            path = group / name
+            path.write_text(f"{limit}\n")
+            if path.read_text().strip() != limit:
+                raise RuntimeError(f"{path} did not retain the configured limit {limit}")
+        members = group / "cgroup.procs"
+        if members.read_text().strip():
+            raise RuntimeError(f"new cgroup {group} is populated")
+        initial = oom_counts(group)
 
-            def enter_cgroup():
-                (group / "cgroup.procs").write_text("0\n")
+        def enter():
+            members.write_text("0\n")
+            if members.read_text().split() != [str(os.getpid())]:
+                raise RuntimeError(f"Bog was not the sole process in {group} before exec")
 
         try:
-            with serving(bog, active_deadline, 15, preexec_fn=enter_cgroup):
-                ingest_deadline = min(active_deadline, time.monotonic() + 60)
-                for batch in range(32):
-                    ingest_batch(bog, batch, ingest_deadline)
-                with live_query(bog, ingest_deadline):
-                    for batch in range(32, BATCH_COUNT):
-                        ingest_batch(bog, batch, ingest_deadline)
-                for k in WINDOWS:
-                    query(bog, k, active_deadline)
-                check_memory_budget(bog, "post-ingest queries")
-            with serving(bog, active_deadline, 15, preexec_fn=enter_cgroup):
-                check_memory_budget(bog, "restart startup")
-                for k in WINDOWS:
-                    query(bog, k, active_deadline)
-                check_memory_budget(bog, "post-restart queries")
+            yield enter
         finally:
-            if group is not None and initial is not None:
-                final = oom_counts(group)
-                expect(final == initial, "zero increases in cgroup oom and oom_kill counters",
-                       ", ".join(f"{name} increased by {final[name] - initial[name]}" for name in initial))
+            peak = int((group / "memory.peak").read_text())
+            final = oom_counts(group)
+            deltas = {name: final[name] - initial[name] for name in initial}
+            evidence.update(memory_peak=peak, initial=initial, final=final, deltas=deltas)
+            expect(peak <= MAX_RSS_BYTES, "cgroup memory.peak <= 268435456 bytes", f"{peak} bytes")
+            expect(not any(deltas.values()), "zero increases in cgroup oom and oom_kill counters", deltas)
     finally:
-        if group is not None:
-            try:
-                group.rmdir()
-            except OSError:
-                pass
+        group.rmdir()
+
+
+def journey(args, bog: Bog, *, native=False):
+    active_deadline = args.deadline - 10
+    require_linux()
+    supplied = os.environ.get("SLIPWAY_PARAM_JOURNEY_CGROUP_PARENT") if native else None
+    if native and not supplied:
+        raise RuntimeError("native O1/J1 requires a writable delegated cgroup v2 parent")
+    parent = Path(supplied) if supplied else None
+    ingest_memory, restart_memory = {}, {}
+    with contained_start(parent, ingest_memory) as enter:
+        with serving(bog, active_deadline, 15, preexec_fn=enter):
+            ingest_deadline = min(active_deadline, time.monotonic() + 60)
+            for batch in range(32):
+                ingest_batch(bog, batch, ingest_deadline)
+            with live_query(bog, ingest_deadline):
+                for batch in range(32, BATCH_COUNT):
+                    ingest_batch(bog, batch, ingest_deadline)
+            for k in WINDOWS:
+                query(bog, k, active_deadline)
+            ingest_memory["VmHWM"] = check_memory_budget(bog, "post-ingest queries")
+    with contained_start(parent, restart_memory) as enter:
+        with serving(bog, active_deadline, 15, preexec_fn=enter):
+            check_memory_budget(bog, "restart startup")
+            for k in WINDOWS:
+                query(bog, k, active_deadline)
+            restart_memory["VmHWM"] = check_memory_budget(bog, "post-restart queries")
+    scope = "native cgroup v2" if parent is not None else "RSS-only smoke"
+    print(f"{scope} memory evidence in bytes: initial start {ingest_memory}, restart {restart_memory}")
 
 
 if __name__ == "__main__":
-    run(journey, timeout=120, cleanup=False)
+    argv = sys.argv[1:]
+    native = argv[:1] == ["--native"]
+    run(partial(journey, native=native), argv=argv[1:] if native else argv, timeout=120, cleanup=False)

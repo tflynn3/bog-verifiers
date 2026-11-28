@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -76,7 +77,7 @@ class JourneysTest(unittest.TestCase):
 
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(
-            new_result=verify.new_result, build=lambda source, work, log: self.binary,
+            new_result=verify.new_result, build=lambda source, work, log, *, sha: self.binary,
             Rejected=verify.Rejected, InfrastructureError=verify.InfrastructureError,
             diagnostic=verify.diagnostic, file_sha256=lambda path: "f" * 64, reject=verify.reject)
         sha = "a" * 40
@@ -97,6 +98,30 @@ class JourneysTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work:
                 with patch.dict(os.environ, {"SLIPWAY_PARAM_JOURNEYS": ""}):
                     self.assertEqual(journeys.main(Path(work), Path(work), sha, fake), 2)
+
+    def test_vcs_status_failure_checks_revision_and_preserves_compiler_rejection(self):
+        source = Path(self.tmp.name) / "source"
+        (source / "cmd" / "bog").mkdir(parents=True)
+        sha = "a" * 40
+        vcs_error = ("error obtaining VCS status: exit status 128\n"
+                     "\tUse -buildvcs=false to disable VCS stamping.\n")
+        cases = (
+            (vcs_error, sha, verify.InfrastructureError, "Git exit 128"),
+            (vcs_error, "b" * 40, verify.InfrastructureError, "cannot verify checkout SHA"),
+            ("./main.go:3: syntax error\n", sha, verify.Rejected, "syntax error"),
+        )
+        for message, head, error, diagnostic in cases:
+            with self.subTest(head=head, message=message):
+                def run(command, **kwargs):
+                    if command[0] == "go":
+                        kwargs["stdout"].write(message.encode())
+                        return subprocess.CompletedProcess(command, 1)
+                    return subprocess.CompletedProcess(command, 0, stdout=f"{head}\n")
+
+                with patch.object(verify.subprocess, "run", side_effect=run) as mocked:
+                    with self.assertRaisesRegex(error, diagnostic):
+                        verify.build(source, source, source / "build.log", sha=sha)
+                    self.assertEqual(mocked.call_count, 2 if message == vcs_error else 1)
 
 
 if __name__ == "__main__":

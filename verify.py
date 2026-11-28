@@ -3031,7 +3031,7 @@ def suite_plan(suites, profile):
 BUILD_TIMEOUT_SECONDS = int(os.environ.get("BOG_VERIFY_BUILD_TIMEOUT", "300"))
 
 
-def build(source, work, log):
+def build(source, work, log, *, sha=None):
     binary = work / "bog"
     log.touch()
     check((source / "cmd" / "bog").is_dir(), "missing ./cmd/bog")
@@ -3046,7 +3046,18 @@ def build(source, work, log):
         # Rejecting here sent builders off to "fix" code that was fine.
         raise InfrastructureError(f"go build ./cmd/bog timed out after {BUILD_TIMEOUT_SECONDS}s") from exc
     if completed.returncode:
-        tail = " ".join(log_tail(log, 1200).split())
+        output = log_tail(log, 4096)
+        vcs_error = "error obtaining VCS status: exit status 128\n\tUse -buildvcs=false to disable VCS stamping."
+        if sha is not None and vcs_error in output:
+            try:
+                checkout = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=source,
+                                          capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise InfrastructureError(f"cannot verify checkout SHA {sha} after Go VCS status failure") from exc
+            if checkout.returncode or checkout.stdout.strip() != sha:
+                raise InfrastructureError(f"cannot verify checkout SHA {sha} after Go VCS status failure")
+            raise InfrastructureError(f"go build could not obtain VCS status for checkout {sha} (Git exit 128)")
+        tail = " ".join(output[-1200:].split())
         raise Rejected(f"go build ./cmd/bog failed (status {completed.returncode}): {tail}")
     check(not binary.is_symlink() and binary.is_file() and os.access(binary, os.X_OK),
           "go build ./cmd/bog did not produce an executable Bog binary")
@@ -3071,7 +3082,7 @@ def build_baseline(source, work, evidence, baseline_sha, *, label="baseline"):
         raise InfrastructureError(f"comparison checkout does not match {baseline_sha}")
     log = evidence / f"{label}-build.log"
     try:
-        binary = build(checkout, baseline_dir, log)
+        binary = build(checkout, baseline_dir, log, sha=baseline_sha)
     except Rejected as exc:
         raise InfrastructureError(f"comparison baseline {baseline_sha} build failed: {exc}") from exc
     finally:
@@ -3213,7 +3224,7 @@ def main(source, work, sha, profile="pr"):
     try:
         check(profile != "legacy" or sha == BASELINE_SHA,
               f"legacy mode requires pinned Cycle 1 SHA {BASELINE_SHA}")
-        binary = build(source, work, build_log)
+        binary = build(source, work, build_log, sha=sha)
     except Rejected as exc:
         reason = diagnostic(exc)
         result["build"].update(status="rejected", diagnostic=reason)

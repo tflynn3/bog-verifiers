@@ -136,7 +136,7 @@ def main(source, work, sha, verify):
         return infra("malformed journey IDs: " + ", ".join(malformed))
     (work / "stage").write_text("build")
     try:
-        binary = verify.build(source, work, evidence / "build.log")
+        binary = verify.build(source, work, evidence / "build.log", sha=sha)
     except verify.Rejected as exc:
         reason = verify.diagnostic(exc)
         result["build"].update(status="rejected", diagnostic=reason)
