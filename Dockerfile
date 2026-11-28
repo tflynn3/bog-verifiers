@@ -10,6 +10,8 @@ RUN test "$(git rev-parse HEAD)" = 73ab42cd636a4b87e75656ca05776f20704dcaf0 \
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
 # Verifier Jobs run with a 1-CPU limit. Compiling the standard library from a cold cache
 # on every Job pushed `go build ./cmd/bog` past its timeout under load, so bake a warm
 # cache built with the same -trimpath flag verify.py uses. Bog has no module dependencies.
@@ -21,7 +23,7 @@ COPY --from=bog-v02 /bog-v0.2.0 /verifier/bog-v0.2.0
 COPY corpus/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
-    && test -x /verifier/bog-v0.2.0 && test "$(go env GOOS)" = linux \
+    && command -v chromium && test -x /verifier/bog-v0.2.0 && test "$(go env GOOS)" = linux \
     && go version | grep -Eq '^go version go1[.]27([.]| )'
 USER 65532:65532
 ENV HOME=/tmp GOCACHE=/verifier/gocache GOMODCACHE=/tmp/gomodcache
