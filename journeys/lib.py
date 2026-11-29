@@ -61,8 +61,8 @@ class Bog:
     def base(self):
         return f"http://127.0.0.1:{self.port}"
 
-    def start(self, timeout=30, *, request_timeout=3, preexec_fn=None):
-        if self.proc is None:
+    def start(self, timeout=30, *, request_timeout=3, preexec_fn=None, create_data_dir=True):
+        if self.proc is None and create_data_dir:
             self.data_dir.mkdir(mode=0o700, parents=True)
             os.chmod(self.data_dir, 0o700)
         deadline = time.monotonic() + timeout
