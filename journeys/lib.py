@@ -113,8 +113,8 @@ class Bog:
         self.port = free_port()
         return self.start(timeout=timeout)
 
-    def request(self, method, path, body=None, headers=None, timeout=30, *, read_body=True):
-        """Return status, headers and body, or an empty body for a headers-only probe."""
+    def request(self, method, path, body=None, headers=None, timeout=30, *, read_body=True, raw_headers=False):
+        """Return status, headers and body. Raw headers preserve repeated fields."""
         data = body.encode() if isinstance(body, str) else body
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         expected = f"{method} {path} to complete within {timeout:g}s"
@@ -128,7 +128,8 @@ class Bog:
         try:
             connection.request(method, path, body=data, headers=headers or {})
             with connection.getresponse() as response:
-                return response.status, dict(response.getheaders()), response.read() if read_body else b""
+                fields = response.getheaders()
+                return response.status, fields if raw_headers else dict(fields), response.read() if read_body else b""
         except (OSError, http.client.HTTPException, OverflowError) as exc:
             expect(False, expected, repr(exc))
         finally:
@@ -146,7 +147,8 @@ class Bog:
         body = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
         return self.request("POST", "/ingest", body, {"Content-Type": "application/x-ndjson"}, timeout)
 
-    def query_response(self, start, end, contains=None, limit=None, page=None, cursor=None, timeout=30):
+    def query_response(self, start, end, contains=None, limit=None, page=None, cursor=None, timeout=30,
+                       *, raw_headers=False):
         """GET /query; returns (status, headers, raw body)."""
         params = {"start": start, "end": end}
         if contains is not None:
@@ -157,7 +159,8 @@ class Bog:
             params["page"] = str(page)
         if cursor is not None:
             params["cursor"] = cursor
-        return self.request("GET", "/query?" + urllib.parse.urlencode(params, safe=":"), timeout=timeout)
+        return self.request("GET", "/query?" + urllib.parse.urlencode(params, safe=":"), timeout=timeout,
+                            raw_headers=raw_headers)
 
     def query(self, start, end, contains=None, limit=None, page=None, cursor=None):
         """GET /query; returns (status, rows, headers)."""
