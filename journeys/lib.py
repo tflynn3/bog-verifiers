@@ -113,7 +113,8 @@ class Bog:
         self.port = free_port()
         return self.start(timeout=timeout)
 
-    def request(self, method, path, body=None, headers=None, timeout=30):
+    def request(self, method, path, body=None, headers=None, timeout=30, *, read_body=True):
+        """Return status, headers and body, or an empty body for a headers-only probe."""
         data = body.encode() if isinstance(body, str) else body
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         expected = f"{method} {path} to complete within {timeout:g}s"
@@ -127,7 +128,7 @@ class Bog:
         try:
             connection.request(method, path, body=data, headers=headers or {})
             with connection.getresponse() as response:
-                return response.status, dict(response.getheaders()), response.read()
+                return response.status, dict(response.getheaders()), response.read() if read_body else b""
         except (OSError, http.client.HTTPException, OverflowError) as exc:
             expect(False, expected, repr(exc))
         finally:
