@@ -455,12 +455,15 @@ def expect_bad_query(bog, args, label):
     check(headers.get_all(NEXT_CURSOR) is None, f"{label}: rejected query returned {NEXT_CURSOR}")
 
 
-def expect_query_error(bog, args, expected, label, *, timeout=HTTP_TIMEOUT):
+def expect_query_error(bog, args, expected, label, *, timeout=HTTP_TIMEOUT, expected_body=None):
     started = time.monotonic()
     response = bog.checked_exchange("GET", query_target(args), timeout=timeout)
     if expected == 503:
         check(time.monotonic() - started < timeout, f"{label}: response took at least {timeout}s")
-    return query_error_evidence(response, expected, label)
+    evidence = query_error_evidence(response, expected, label)
+    if expected_body is not None:
+        check(response[1] == expected_body, f"{label}: expected body {expected_body!r}, got {response[1][:150]!r}")
+    return evidence
 
 
 def query_error_evidence(response, expected, label):
@@ -1205,7 +1208,7 @@ def query_flag_unavailable(binary, directory, suite, *, flags=None):
     return SuiteSkipped(reason)
 
 
-def query_limits_suite(binary, directory):
+def query_limits_suite(binary, directory, *, profile="pr"):
     flags = advertised_flags(binary, directory)
     unavailable = query_flag_unavailable(binary, directory, "query-limits", flags=flags)
     if unavailable:
@@ -1221,14 +1224,16 @@ def query_limits_suite(binary, directory):
     args = query_args(0, last.ns + 1, "@")
     with run_bog(binary, directory / "work-budget", flags=(f"{flag}={budget}",)) as bog:
         bog.ingest([first, second, *gap, last])
-        if RETAINED_TAIL_FLAG in flags:
+        if profile != "legacy":
+            exhausted = b"query work budget exhausted\n"
             rejections = {
                 "ordinary": expect_query_error(bog, {**args, "limit": 3}, 503,
-                                               "ordinary query exceeds work budget"),
+                                               "ordinary query exceeds work budget", expected_body=exhausted),
                 "first_page": expect_query_error(bog, {**args, "limit": 2, "page": "1"}, 503,
-                                                 "first page cannot certify the sparse walk"),
+                                                 "first page cannot certify the sparse walk", expected_body=exhausted),
                 "uncertifiable_first_page": expect_query_error(bog, {**args, "limit": 1, "page": "1"}, 503,
-                                                               "first page must certify its continuation"),
+                                                               "first page must certify its continuation",
+                                                               expected_body=exhausted),
             }
             return {"flag": flag, "flag_value": budget, "rejections": rejections}
         expect_rows(bog.query(0, second.ns + 1, "@", limit=2), [first, second],
@@ -1249,8 +1254,7 @@ def query_limits_suite(binary, directory):
             continuation = {**args, "limit": 1, "cursor": cursor}
             status, _, _ = bog.checked_exchange("GET", query_target(continuation))
             if status == 503:
-                # Historical candidates may issue before proving exhaustion.
-                # Native release qualification requires every issued cursor to finish.
+                # The pinned legacy profile may issue before proving exhaustion.
                 rejections["continuation"] = expect_query_error(
                     bog, continuation, 503, "historical continuation exceeds work budget")
             else:
@@ -3324,6 +3328,8 @@ def main(source, work, sha, profile="pr"):
                 metrics = run(binary, work / stage, rounds=56)
             elif stage == "kill-durability" and profile == "legacy":
                 metrics = run(binary, work / stage, paged=False)
+            elif stage == "query-limits" and profile == "legacy":
+                metrics = run(binary, work / stage, profile=profile)
             elif stage == QUERY_AGGREGATE_SUITE:
                 metrics = run(source, work / stage, log_dir)
             else:
