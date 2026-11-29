@@ -1444,14 +1444,16 @@ def rejection_suite(binary, directory):
             ("GET", "/ingest", prefix),
             ("PUT", "/ingest", prefix),
             ("POST", query, prefix),
-            ("PUT", query, None),
             ("POST", "/healthz", None),
         ]:
             status, response = bog.request(method, path, body)
             check(status == 405, f"{method} {path}: expected HTTP 405, got {status}: {response[:200]!r}")
+        status, response, headers = bog.checked_exchange("PUT", query)
+        check(status == 405, f"PUT {query}: expected HTTP 405, got {status}: {response[:200]!r}")
+        allowed_methods = {method.strip() for value in headers.get_all("Allow", []) for method in value.split(",")}
         cursorless_deletes = [(path, bog.request("DELETE", path)) for path in (query, "/query")]
-        # Older servers reject DELETE as unsupported on both routes.
-        if any(status != 405 for _, (status, _) in cursorless_deletes):
+        # Main before #163 returns 405 on both paths and advertises only GET.
+        if "DELETE" in allowed_methods or any(status != 405 for _, (status, _) in cursorless_deletes):
             for path, (status, response) in cursorless_deletes:
                 check(status == 400 and response == b"invalid cursor\n",
                       f"DELETE {path}: expected HTTP 400 with 'invalid cursor\\n', got {status}: {response[:200]!r}")
