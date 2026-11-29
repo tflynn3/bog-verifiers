@@ -1444,11 +1444,17 @@ def rejection_suite(binary, directory):
             ("GET", "/ingest", prefix),
             ("PUT", "/ingest", prefix),
             ("POST", query, prefix),
-            ("DELETE", query, None),
+            ("PUT", query, None),
             ("POST", "/healthz", None),
         ]:
             status, response = bog.request(method, path, body)
             check(status == 405, f"{method} {path}: expected HTTP 405, got {status}: {response[:200]!r}")
+        cursorless_deletes = [(path, bog.request("DELETE", path)) for path in (query, "/query")]
+        # Older servers reject DELETE as unsupported on both routes.
+        if any(status != 405 for _, (status, _) in cursorless_deletes):
+            for path, (status, response) in cursorless_deletes:
+                check(status == 400 and response == b"invalid cursor\n",
+                      f"DELETE {path}: expected HTTP 400 with 'invalid cursor\\n', got {status}: {response[:200]!r}")
         expect_query(bog, good, 0, 5, label="wrong methods did not publish data")
         for label, status, body in [
             ("invalid JSON after valid record", 400, prefix + b'{"ts":'),
