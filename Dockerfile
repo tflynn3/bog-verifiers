@@ -16,7 +16,8 @@ RUN test "$(git rev-parse HEAD)" = 2f0d680d724b01419af060fe51fbedc4eca44d7d \
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
-RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation systemd systemd-journal-remote \
+    && ln -s /lib/systemd/systemd-journal-remote /usr/local/bin/systemd-journal-remote \
     && rm -rf /var/lib/apt/lists/*
 # Verifier Jobs run with a 1-CPU limit. Compiling the standard library from a cold cache
 # on every Job pushed `go build ./cmd/bog` past its timeout under load, so bake a warm
@@ -31,6 +32,7 @@ COPY corpus/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
     && command -v chromium && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
+    && journalctl --version && systemd-journal-remote --version \
     && test "$(go env GOOS)" = linux \
     && go version | grep -Eq '^go version go1[.]27([.]| )'
 USER 65532:65532
