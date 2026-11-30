@@ -134,23 +134,29 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("GET /healthz to return 200", diagnostic)
         self.assertIn("process exit 42 (candidate started)", diagnostic)
 
-    def test_project_mappings_repair_executes_from_registry(self):
-        journey_id = "bog/4.3/O2/J1"
+    def test_project_mappings_repairs_execute_from_registry(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
+        ids = ["bog/4.3/O2/J1", "bog/4.3/O2/J2"]
 
-        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
-        code, diagnostic = journeys.summarize(results)
-        self.assertEqual(code, 2, diagnostic)
-        self.assertIn("PermissionError", diagnostic)
+        results = journeys.run_journeys(ids, registry, self.binary, timeout=5, directory=directory)
+        self.assertEqual([result["name"] for result in results], ids)
+        for result in results:
+            with self.subTest(journey=result["name"], executable="invalid"):
+                code, diagnostic = journeys.summarize([result])
+                self.assertEqual(code, 2, diagnostic)
+                self.assertIn("PermissionError", diagnostic)
 
         self.binary.write_text("#!/bin/sh\necho 'project mappings candidate started' >&2\nexit 42\n")
         self.binary.chmod(0o755)
-        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
-        code, diagnostic = journeys.summarize(results)
-        self.assertEqual(code, 1, diagnostic)
-        self.assertIn("GET /healthz to return 200", diagnostic)
-        self.assertIn("process exit 42 (project mappings candidate started)", diagnostic)
+        results = journeys.run_journeys(ids, registry, self.binary, timeout=5, directory=directory)
+        self.assertEqual([result["name"] for result in results], ids)
+        for result in results:
+            with self.subTest(journey=result["name"], executable="exits before health"):
+                code, diagnostic = journeys.summarize([result])
+                self.assertEqual(code, 1, diagnostic)
+                self.assertIn("GET /healthz to return 200", diagnostic)
+                self.assertIn("process exit 42 (project mappings candidate started)", diagnostic)
 
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(
