@@ -13,6 +13,12 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 2f0d680d724b01419af060fe51fbedc4eca44d7d \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v1.23.0 ./cmd/bog
 
+FROM toolchain AS bog-v21
+RUN git clone -q --depth 1 --branch v2.1.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = b264e166254f057705cea4f74f384436d6077899 \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v2.1.0 ./cmd/bog
+
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
@@ -28,10 +34,12 @@ COPY verify.sh verify.py journeys.py /verifier/
 COPY journeys/ /verifier/journeys/
 COPY --from=bog-v02 /bog-v0.2.0 /verifier/bog-v0.2.0
 COPY --from=bog-v123 /bog-v1.23.0 /verifier/bog-v1.23.0
+COPY --from=bog-v21 /bog-v2.1.0 /verifier/bog-v2.1.0
 COPY corpus/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
     && command -v chromium && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
+    && test -x /verifier/bog-v2.1.0 \
     && journalctl --version && systemd-journal-remote --version \
     && test "$(go env GOOS)" = linux \
     && go version | grep -Eq '^go version go1[.]27([.]| )'

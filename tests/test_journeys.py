@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,26 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(journeys.summarize(self.run_ids(["bog/0.1/O2/J1"]))[0], 2)
         self.assertEqual(journeys.summarize(self.run_ids(["bog/0.1/O1/J1"])), (0, ""))
         self.assertEqual(journeys.summarize([])[0], 2)
+
+    def test_retained_events_repair_executes_from_registry(self):
+        journey_id = "bog/2.2/O3/J1"
+        package = Path(self.tmp.name) / "verifier"
+        directory = package / "journeys"
+        shutil.copytree(ROOT / "journeys", directory)
+        registry = journeys.load_registry(directory)
+
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2)
+        self.assertIn("bundled executable is missing or not executable", diagnostic)
+
+        baseline = package / "bog-v2.1.0"
+        baseline.write_text("#!/bin/sh\necho 'baseline started' >&2\nexit 42\n")
+        baseline.chmod(0o755)
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 1)
+        self.assertIn("process exit 42 (baseline started)", diagnostic)
 
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(

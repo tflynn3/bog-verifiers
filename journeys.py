@@ -2,7 +2,8 @@
 
 verify.sh runs this profile for SLIPWAY_PARAM_MODE=journeys. bog-conductor passes the journeys to
 run as SLIPWAY_PARAM_JOURNEYS, a comma-separated list of journey IDs such as `bog/0.1/O1/J1`.
-journeys/index.json maps each journey ID to a script under journeys/. A script exits 0 when the
+journeys/index.json maps journey IDs to scripts under journeys/. An optional
+journeys/repairs.json registers missing scripts without editing a frozen index. A script exits 0 when the
 journey passes, 1 when the observed behavior differs from the journey's spec (printing one line
 that names the expected and observed behavior), and any other status for a harness problem.
 
@@ -39,13 +40,18 @@ def requested_journeys(raw):
 
 
 def load_registry(directory=None):
-    path = Path(directory or JOURNEY_DIR) / "index.json"
-    if not path.is_file():
-        return {}
-    data = json.loads(path.read_text())
-    if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
-        raise ValueError("journeys/index.json must map journey IDs to script paths")
-    return dict(data)
+    base = Path(directory or JOURNEY_DIR)
+    registry = {}
+    for name in ("repairs.json", "index.json"):
+        path = base / name
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            raise ValueError(f"journeys/{name} must map journey IDs to script paths")
+        # The frozen index owns any ID it already declares.
+        registry.update(data)
+    return registry
 
 
 def last_line(text):
