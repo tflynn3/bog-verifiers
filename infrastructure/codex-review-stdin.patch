@@ -1,0 +1,211 @@
+diff --git a/codex-mcp/server.py b/codex-mcp/server.py
+index 84cbce9..3fbfe4a 100644
+--- a/codex-mcp/server.py
++++ b/codex-mcp/server.py
+@@ -957,6 +957,9 @@ def _model_label(model: str, service_tier: str = "", effort: str = "") -> str:
+     return model
+
+
++_REVIEW_PROMPT_INFRA = "review prompt infrastructure failure:"
++
++
+ def _run_codex(
+     model: str,
+     effort: str,
+@@ -975,6 +978,14 @@ def _run_codex(
+     t0 = time.time()
+     start_ns = time.time_ns()
+     is_agy = model.startswith("agy:")
++    stdin_prompt = None
++    if role == "review" and not is_agy:
++        try:
++            stdin_prompt = prompt.encode("utf-8")
++        except UnicodeEncodeError:
++            return 2, "", f"{_REVIEW_PROMPT_INFRA} invalid UTF-8", time.time() - t0
++        if not stdin_prompt.strip():
++            return 2, "", f"{_REVIEW_PROMPT_INFRA} empty rendered prompt", time.time() - t0
+     model_tag = _model_label(model, service_tier, effort)
+     run_ctx = _parse_run_context(prompt)
+     trace_id = _trace_id_for(run_ctx)
+@@ -1075,14 +1086,15 @@ def _run_codex(
+             for img_path in (images or [])[:6]:
+                 if img_path and Path(img_path).is_file():
+                     cmd.extend(["-i", str(img_path)])
+-            # `--` terminates clap's variadic `-i <FILE>...` so `prompt` is always parsed as the positional PROMPT.
++            # End the variadic image arguments before the positional prompt or stdin marker.
+             cmd.append("--")
+-            cmd.append(prompt)
++            cmd.append("-" if stdin_prompt is not None else prompt)
+             env = _agent_env()
+
+         timed_out = False
+         agy_failed = False
+         stderr_chunks: list[str] = []
++        stdin_error = ""
+         rc = 1
+         proc: subprocess.Popen | None = None
+
+@@ -1091,7 +1103,7 @@ def _run_codex(
+                 cmd,
+                 cwd=cwd,
+                 env=env,
+-                stdin=subprocess.DEVNULL,
++                stdin=subprocess.PIPE if stdin_prompt is not None else subprocess.DEVNULL,
+                 stdout=subprocess.PIPE,
+                 stderr=subprocess.PIPE,
+                 text=True,
+@@ -1136,6 +1148,20 @@ def _run_codex(
+             timer.daemon = True
+             timer.start()
+
++            def _write_review_prompt() -> None:
++                nonlocal stdin_error
++                try:
++                    with proc.stdin as stream:
++                        stream.buffer.write(stdin_prompt)
++                except OSError as exc:
++                    stdin_error = f"{_REVIEW_PROMPT_INFRA} could not deliver stdin: {exc}"
++
++            stdin_thread = None
++            if stdin_prompt is not None:
++                # Drain both output streams while writing prompts larger than a pipe buffer.
++                stdin_thread = threading.Thread(target=_write_review_prompt, daemon=True)
++                stdin_thread.start()
++
+             last_flush = t0
+             last_git_check = t0
+             if proc.stdout is not None:
+@@ -1251,8 +1277,17 @@ def _run_codex(
+             # backgrounded, bog-linux sessions). The group outlives its leader.
+             _signal_group(signal.SIGKILL)
+             err_thread.join(timeout=2.0)
++            if stdin_thread is not None:
++                stdin_thread.join(timeout=2.0)
++                if stdin_thread.is_alive():
++                    stdin_error = f"{_REVIEW_PROMPT_INFRA} stdin write did not finish"
++                elif any("No prompt provided via stdin" in line for line in stderr_chunks):
++                    stdin_error = f"{_REVIEW_PROMPT_INFRA} Codex reported missing stdin"
+             if timed_out:
+                 rc = 124
++                stdin_error = ""
++            elif stdin_error:
++                rc = 2
+             elif agy_failed and rc == 0:
+                 rc = 1
+         finally:
+@@ -1275,7 +1310,7 @@ def _run_codex(
+             last_msg = agy_structured_text
+         if not last_msg:
+             last_msg = last_agent_text.strip() or "\n".join(raw_stdout_tail).strip()
+-        err_tail = "".join(stderr_chunks).strip()[-800:]
++        err_tail = stdin_error or "".join(stderr_chunks).strip()[-800:]
+         if timed_out:
+             err_tail = f"{err_tail}\n[codex-mcp] command timed out after {timeout}s".strip()
+
+@@ -4825,6 +4860,8 @@ def _codex_sol_review_sync(
+             service_tier=REVIEW_SERVICE_TIER,
+             images=[str(p) for p in ui_pngs],
+         )
++        if err_tail.startswith(_REVIEW_PROMPT_INFRA):
++            return {"error": err_tail}
+         if rc != 0:
+             return {
+                 "approved": False,
+@@ -5418,7 +5455,7 @@ def _classify_terminal_tool_failure(text: str) -> _OaiHttpError | None:
+     if s.startswith("TOOL_ERROR:"):
+         detail = s[len("TOOL_ERROR:"):].strip()
+         low = detail.lower()
+-        if "RESUMABLE" in detail or "codex-mcp draining" in low:
++        if "RESUMABLE" in detail or "codex-mcp draining" in low or low.startswith(_REVIEW_PROMPT_INFRA):
+             return _OaiHttpError(503, f"service unavailable: {detail}", "service_unavailable")
+         if low.startswith("git push ") and any(m in low for m in _TRANSIENT_GIT_PUSH_MARKERS):
+             return _OaiHttpError(503, f"service unavailable: {detail}", "service_unavailable")
+diff --git a/codex-mcp/test_context_budget.py b/codex-mcp/test_context_budget.py
+index a78f46f..282acf4 100644
+--- a/codex-mcp/test_context_budget.py
++++ b/codex-mcp/test_context_budget.py
+@@ -31,6 +31,84 @@ class ContextTests(unittest.TestCase):
+         with self.assertRaises(ValueError): check_prompt_size('x'*(MAX_PROMPT_CHARS+1))
+
+
++class ReviewPromptTests(unittest.TestCase):
++    def test_review_passes_rendered_utf8_prompt_and_closes_stdin(self):
++        import hashlib
++        import sys
++        import tempfile
++        from pathlib import Path
++        from unittest.mock import patch
++        import server
++
++        prompt = "Review café \"quoted\"\n" * 10000
++        with tempfile.TemporaryDirectory() as tmp:
++            fake = Path(tmp) / "codex"
++            fake.write_text(
++                f"#!{sys.executable}\n"
++                "import hashlib, sys\n"
++                "from pathlib import Path\n"
++                "assert sys.argv[-2:] == ['--', '-']\n"
++                "prompt = sys.stdin.buffer.read()\n"
++                "Path(sys.argv[sys.argv.index('-o') + 1]).write_text(hashlib.sha256(prompt).hexdigest())\n",
++                encoding="utf-8",
++            )
++            fake.chmod(0o755)
++            with (
++                patch.object(server, "CODEX_BIN", str(fake)),
++                patch.object(server, "_flush_active_calls_locked"),
++                patch.object(server, "_record_telemetry"),
++            ):
++                rc, output, stderr, _ = server._run_codex("test", "low", tmp, prompt, role="review", timeout=5)
++        self.assertEqual(rc, 0, stderr)
++        self.assertEqual(output, hashlib.sha256(prompt.encode("utf-8")).hexdigest())
++
++    def test_codex_missing_stdin_diagnostic_becomes_infrastructure_error(self):
++        import tempfile
++        from pathlib import Path
++        from unittest.mock import patch
++        import server
++
++        with tempfile.TemporaryDirectory() as tmp:
++            fake = Path(tmp) / "codex"
++            fake.write_text(
++                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' 'No prompt provided via stdin' >&2\nexit 1\n",
++                encoding="utf-8",
++            )
++            fake.chmod(0o755)
++            with (
++                patch.object(server, "CODEX_BIN", str(fake)),
++                patch.object(server, "_flush_active_calls_locked"),
++                patch.object(server, "_record_telemetry"),
++            ):
++                rc, _, stderr, _ = server._run_codex("test", "low", tmp, "rendered prompt", role="review", timeout=5)
++        self.assertEqual(rc, 2)
++        self.assertIn("Codex reported missing stdin", stderr)
++
++    def test_missing_review_prompt_fails_before_the_approval_gate(self):
++        import subprocess
++        from unittest.mock import patch
++        import server
++
++        with patch.object(server.subprocess, "Popen") as spawn:
++            rc, output, stderr, elapsed = server._run_codex("test", "low", ".", " \n", role="review")
++        spawn.assert_not_called()
++        self.assertEqual(rc, 2)
++        self.assertIn("empty rendered prompt", stderr)
++
++        commit = "a" * 40
++        with (
++            patch.object(server, "_git_clone", return_value=None),
++            patch.object(server, "_run", return_value=subprocess.CompletedProcess([], 0, commit, "")),
++            patch.object(server, "_review_checks", return_value=("pass", "")),
++            patch.object(server, "_run_codex", return_value=(rc, output, stderr, elapsed)),
++        ):
++            result = server._codex_sol_review_sync("unused", commit, "main", commit)
++        self.assertEqual(result, {"error": stderr})
++        self.assertFalse(server._review_ran(result))
++        error = server._classify_terminal_tool_failure(f"TOOL_ERROR: {result['error']}")
++        self.assertEqual(error.status_code, 503)
++
++
+ class ToolDispatchSchemaTests(unittest.TestCase):
+     def test_single_tool_envelope_uses_typed_arguments_and_expands_user_task(self):
+         import json
