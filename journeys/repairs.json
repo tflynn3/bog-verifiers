@@ -1,4 +1,5 @@
 {
   "bog/2.2/O3/J1": "repairs/v22_retained_events.py",
-  "bog/3.3/O2/J1": "repairs/v33_recovery_guards.py"
+  "bog/3.3/O2/J1": "repairs/v33_recovery_guards.py",
+  "bog/4.2/O2/J2": "repairs/v42_report_authorization.py"
 }

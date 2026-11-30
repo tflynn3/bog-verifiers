@@ -116,6 +116,24 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("GET /ready to return 200", diagnostic)
         self.assertIn("process exit 42 (candidate started)", diagnostic)
 
+    def test_shared_report_authorization_repair_executes_from_registry(self):
+        journey_id = "bog/4.2/O2/J2"
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2, diagnostic)
+        self.assertIn("PermissionError", diagnostic)
+
+        self.binary.write_text("#!/bin/sh\necho 'candidate started' >&2\nexit 42\n")
+        self.binary.chmod(0o755)
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 1, diagnostic)
+        self.assertIn("GET /healthz to return 200", diagnostic)
+        self.assertIn("process exit 42 (candidate started)", diagnostic)
+
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(
             new_result=verify.new_result, build=lambda source, work, log, *, sha: self.binary,
