@@ -96,6 +96,26 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("process exit 42 (baseline started)", diagnostic)
 
+    def test_multi_volume_recovery_repair_executes_from_registry(self):
+        journey_id = "bog/3.3/O2/J1"
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+
+        # An invalid executable is a harness error. A launched candidate that
+        # exits before readiness is a product rejection.
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2)
+        self.assertIn("PermissionError", diagnostic)
+
+        self.binary.write_text("#!/bin/sh\necho 'candidate started' >&2\nexit 42\n")
+        self.binary.chmod(0o755)
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 1)
+        self.assertIn("GET /ready to return 200", diagnostic)
+        self.assertIn("process exit 42 (candidate started)", diagnostic)
+
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(
             new_result=verify.new_result, build=lambda source, work, log, *, sha: self.binary,
