@@ -25,6 +25,16 @@ WORKDIR /verifier
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation systemd systemd-journal-remote \
     && ln -s /lib/systemd/systemd-journal-remote /usr/local/bin/systemd-journal-remote \
     && rm -rf /var/lib/apt/lists/*
+# Release 4.3 exercises the real default journal in the verifier's isolated filesystem.
+RUN machine_id=22222222222222222222222222222222 \
+    && journal_dir="/var/log/journal/$machine_id" \
+    && printf '%s\n' "$machine_id" > /etc/machine-id \
+    && install -d -m 0700 -o 65532 -g 65532 "$journal_dir" \
+    && printf '%s\n' '__REALTIME_TIMESTAMP=1767312001000000' '__MONOTONIC_TIMESTAMP=1000000' \
+        '_BOOT_ID=11111111111111111111111111111111' 'MESSAGE=default journal record 1' '' \
+        | systemd-journal-remote --split-mode=none --output="$journal_dir/system.journal" - \
+    && chown 65532:65532 "$journal_dir/system.journal" \
+    && chmod 0600 "$journal_dir/system.journal"
 # Verifier Jobs run with a 1-CPU limit. Compiling the standard library from a cold cache
 # on every Job pushed `go build ./cmd/bog` past its timeout under load, so bake a warm
 # cache built with the same -trimpath flag verify.py uses. Bog has no module dependencies.
