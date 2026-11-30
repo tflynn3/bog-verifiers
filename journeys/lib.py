@@ -61,7 +61,8 @@ class Bog:
     def base(self):
         return f"http://127.0.0.1:{self.port}"
 
-    def start(self, timeout=30, *, request_timeout=3, preexec_fn=None, create_data_dir=True):
+    def start(self, timeout=30, *, request_timeout=3, preexec_fn=None, create_data_dir=True,
+              probe_path="/healthz"):
         if self.proc is None and create_data_dir:
             self.data_dir.mkdir(mode=0o700, parents=True)
             os.chmod(self.data_dir, 0o700)
@@ -70,13 +71,13 @@ class Bog:
             self.proc = subprocess.Popen(
                 [self.binary, "-data-dir", str(self.data_dir), "-addr", f"127.0.0.1:{self.port}", *self.extra_args],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, preexec_fn=preexec_fn)
-        expected = f"GET /healthz to return 200 within {timeout:g}s of launch"
+        expected = f"GET {probe_path} to return 200 within {timeout:g}s of launch"
         observed = "no healthy response"
         while (remaining := deadline - time.monotonic()) > 0:
             if self.proc.poll() is not None:
                 expect(False, expected, f"process exit {self.proc.returncode} ({self.log_tail()})")
             try:
-                status, _, _ = self.request("GET", "/healthz", timeout=min(request_timeout, remaining))
+                status, _, _ = self.request("GET", probe_path, timeout=min(request_timeout, remaining))
                 if status == 200 and time.monotonic() <= deadline:
                     return self
                 observed = f"last response HTTP {status} with no timely 200"
