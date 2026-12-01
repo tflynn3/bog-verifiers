@@ -31,6 +31,12 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = e73c390adf2d80e3f7d6738798b884a1a8b472ca \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v6.1.0 ./cmd/bog
 
+FROM toolchain AS bog-v62
+RUN git clone -q --depth 1 --branch v6.2.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 4506ec8a6e0efc07ef388d45a73b892d2f80a64e \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v6.2.0 ./cmd/bog
+
 FROM toolchain AS loghub
 # Build from checksum-verified local excerpts so a Zenodo outage cannot block the verifier image.
 RUN apt-get update && apt-get install -y --no-install-recommends zstd \
@@ -48,7 +54,7 @@ RUN mkdir /loghub \
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
-RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation systemd systemd-journal-remote zstd \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation sqlite3 systemd systemd-journal-remote zstd \
     && ln -s /lib/systemd/systemd-journal-remote /usr/local/bin/systemd-journal-remote \
     && rm -rf /var/lib/apt/lists/*
 # Release 4.3 exercises the real default journal in the verifier's isolated filesystem.
@@ -73,12 +79,15 @@ COPY --from=bog-v123 /bog-v1.23.0 /verifier/bog-v1.23.0
 COPY --from=bog-v21 /bog-v2.1.0 /verifier/bog-v2.1.0
 COPY --from=bog-v54 /bog-v5.4.0 /verifier/bog-v5.4.0
 COPY --from=bog-v61 /bog-v6.1.0 /verifier/bog-v6.1.0
+COPY --from=bog-v62 /bog-v6.2.0 /verifier/bog-v6.2.0
 COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
     && command -v chromium && command -v zstd && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
+    && test -x /verifier/bog-v6.2.0 \
+    && test "$(sqlite3 -batch -bail :memory: 'CREATE VIRTUAL TABLE probe USING fts5(line); SELECT sqlite_version();')" = 3.40.1 \
     && test -r /verifier/corpus/loghub-6.0.ndjson \
     && test -r /verifier/corpus/loghub-6.1-level19.zst && test -r /verifier/corpus/loghub-6.1-level3.zst \
     && test -r /verifier/corpus/loghub-6.2/SSH.log && test -r /verifier/corpus/loghub-6.2/Apache.log \
