@@ -1,0 +1,15 @@
+{
+  "repository": "https://github.com/logpai/loghub",
+  "revision": "dd61d0952749ee7963bde24220d1be5ede023033",
+  "source_sha256": {
+    "BGL/BGL_2k.log": "2a819ea540909db682005c9cf948387a40729b5c2e9f19d430e29ce704825496",
+    "BGL/BGL_2k.log_structured.csv": "3fe74103c0b02a28514534e2a47257a3f770135ca61afd425bbd3b9d6a31fe26",
+    "Hadoop/Hadoop_2k.log": "9ecaeb807d50d5fb5a20982ea66f1c8d32545259a51ce7456c1ab78db0509732",
+    "Hadoop/Hadoop_2k.log_structured.csv": "e88e5bf99d7f23f482517cc79290ad75b90d914af5d6114176e8bbf0f8ae0fad",
+    "Spark/Spark_2k.log": "2e8b9a37fc5c238253e0b8e18a8bd5e489671def91767ae1192d28c8e1f95901",
+    "Spark/Spark_2k.log_structured.csv": "d7df75f6839b6bcf98ff020b6b0b6e2ee89d8cc53ee3d08d441bd42fd84a2cb5",
+    "Zookeeper/Zookeeper_2k.log": "e40e0af5ef9eb6e4097200f260b9d1f626b3676f861a432e87977242e75543d8",
+    "Zookeeper/Zookeeper_2k.log_structured.csv": "e4a450c67595828103cfab049d971f54eee778fdded061222ba6581bed2a210a"
+  },
+  "fixture_sha256": "e4babef29a5f79bca072b2d77c2489a8c8bbc406845f81204d9dde0ed7d08015"
+}
