@@ -1,5 +1,5 @@
 """Regressions for the release acceptance journeys profile."""
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import io
 import json
 import os
@@ -160,6 +160,98 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(code, 1, diagnostic)
                 self.assertIn("GET /healthz to return 200", diagnostic)
                 self.assertIn("process exit 42 (project mappings candidate started)", diagnostic)
+
+    def test_project_limits_repair_executes_from_registry(self):
+        journey_id = "bog/4.4/O3/J1"
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2, diagnostic)
+        self.assertIn("PermissionError", diagnostic)
+
+        self.binary.write_text("#!/bin/sh\necho 'project limits candidate started' >&2\nexit 42\n")
+        self.binary.chmod(0o755)
+        results = journeys.run_journeys([journey_id], registry, self.binary, timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 1, diagnostic)
+        self.assertIn("GET /healthz to return 200", diagnostic)
+        self.assertIn("process exit 42 (project limits candidate started)", diagnostic)
+
+    def test_project_limits_repair_checks_monitor_views_through_release(self):
+        path = "/projects/a/ingest"
+        body = b'{"ts":"2026-01-02T00:00:01Z","line":"worker job=1 ready"}\n'
+
+        with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()):
+            directory = ROOT / "journeys"
+            repair = directory / journeys.load_registry(directory)["bog/4.4/O3/J1"]
+            sys.path[:0] = [str(directory), str(directory / "4.4")]
+            from lib import Bog, JourneyFailed
+            import limits
+
+            for wrong_project in (False, True):
+                with self.subTest(wrong_project=wrong_project), tempfile.TemporaryDirectory() as work:
+                    held = True
+                    requests = []
+                    socket = object()
+
+                    def send(sock, data, deadline):
+                        nonlocal held
+                        self.assertIs(sock, socket)
+                        self.assertEqual(data, body)
+                        held = False
+
+                    def request(bog, method, route, data=None, headers=None, timeout=3):
+                        auth = (headers or {}).get("Authorization")
+                        account = next((name for name in ("team", "ops") if auth == limits.authorization(name)), None)
+                        requests.append((held, account, method, route))
+                        idle = dict(limit=1, in_flight=0, at_limit=False, refused=0)
+                        if method == "POST":
+                            self.assertTrue(held)
+                            self.assertEqual(data, body)
+                            return 429, {}, b""
+                        if route == "/statusz":
+                            if account != "ops":
+                                return (403 if account == "team" else 401), {}, b""
+                            active = dict(idle, in_flight=int(held), at_limit=held, refused=1)
+                            status = {"write_status": "ready", "project_limits": {
+                                "a": {"writes": active, "searches": idle},
+                                "b": {"writes": idle, "searches": idle},
+                            }}
+                            return 200, {"Cache-Control": "no-store"}, json.dumps(status).encode()
+                        if account == "team":
+                            return 200, {}, b"<h2>Available projects</h2>"
+                        a = "1 / 1, <strong>At limit</strong>, 1 refused" if held else "0 / 1, 1 refused"
+                        b = "0 / 1, 0 refused"
+                        if wrong_project:
+                            a, b = b, a
+                        return 200, {}, ("<h2>Project limits</h2><table>"
+                                         "<tr><th>Project</th><th>Writes</th></tr>"
+                                         f"<tr><th>a</th><td>{a}</td></tr>"
+                                         f"<tr><th>b</th><td>{b}</td></tr></table>").encode()
+
+                    with patch.object(Bog, "start"), patch.object(Bog, "request", request), \
+                         patch.object(limits, "wire_request", return_value=nullcontext(socket)), \
+                         patch.object(limits, "response_headers") as read_headers, \
+                         patch.object(limits, "send_body", side_effect=send):
+                        # The script binds the wire helpers when loaded.
+                        run_repair = runpy.run_path(str(repair))["journey"]
+                        bog = Bog(self.binary, work)
+                        if wrong_project:
+                            with self.assertRaisesRegex(JourneyFailed, "Project limits table a Writes"):
+                                run_repair(None, bog)
+                            self.assertTrue(held)
+                            continue
+                        run_repair(None, bog)
+                    self.assertEqual([call.args[:2] for call in read_headers.call_args_list],
+                                     [(socket, 100), (socket, 204)])
+                    self.assertEqual(requests, [
+                        (True, "team", "POST", path), (True, "ops", "GET", "/statusz"),
+                        (True, "ops", "GET", "/"), (True, "team", "GET", "/statusz"),
+                        (True, None, "GET", "/statusz"), (True, "team", "GET", "/"),
+                        (False, "ops", "GET", "/statusz"), (False, "ops", "GET", "/"),
+                    ])
 
     def test_frozen_native_journal_journeys_check_append_and_reject_replacement(self):
         directory = ROOT / "journeys"
