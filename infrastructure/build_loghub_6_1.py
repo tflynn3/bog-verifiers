@@ -1,4 +1,4 @@
-"""Build the frozen Loghub fixtures for the 6.0 and 6.1 verifier journeys."""
+"""Build the frozen Loghub fixtures for the 6.0, 6.1 and 6.2 verifier journeys."""
 
 import hashlib
 import json
@@ -36,8 +36,19 @@ def write_mix(output, inputs):
                 output.write(next(lines) + b"\n")
 
 
+def write_raw_prefix(archive, log_name, count, output):
+    with open_log(archive, log_name) as stream, output.open("wb") as prefix_file:
+        for _ in range(count):
+            raw = stream.readline()
+            if not raw:
+                raise ValueError(f"{log_name} ended before {count} lines")
+            prefix_file.write(raw)
+
+
 def build(destination):
     destination.mkdir(parents=True, exist_ok=True)
+    raw_prefixes = destination / "loghub-6.2"
+    raw_prefixes.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
         inputs = []
@@ -51,6 +62,7 @@ def build(destination):
                 offset += count
                 rows = GROUPS * ratio
                 inputs.append(prefix(archive, log_name, rows))
+                write_raw_prefix(archive, log_name, rows, raw_prefixes / log_name)
                 sources.append(dict(archive=name, log=log_name, md5=md5, sha256=sha256, rows=rows))
                 archive.unlink()
 
