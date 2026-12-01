@@ -19,6 +19,20 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = b264e166254f057705cea4f74f384436d6077899 \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v2.1.0 ./cmd/bog
 
+FROM toolchain AS bog-v54
+RUN git clone -q --depth 1 --branch v5.4.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 35a6a14e2fa811b13e299979dea39969f8474d3e \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v5.4.0 ./cmd/bog
+
+FROM toolchain AS loghub-v60
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY infrastructure/build_loghub_6_0.py /build_loghub.py
+RUN python3 /build_loghub.py /loghub-6.0.ndjson \
+    && printf '%s  %s\n' ba6206c297c6c119b51a652ac45aa2d30708574aea3347da5723ec46ab207d99 /loghub-6.0.ndjson \
+        | sha256sum -c -
+
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
@@ -45,11 +59,14 @@ COPY journeys/ /verifier/journeys/
 COPY --from=bog-v02 /bog-v0.2.0 /verifier/bog-v0.2.0
 COPY --from=bog-v123 /bog-v1.23.0 /verifier/bog-v1.23.0
 COPY --from=bog-v21 /bog-v2.1.0 /verifier/bog-v2.1.0
+COPY --from=bog-v54 /bog-v5.4.0 /verifier/bog-v5.4.0
 COPY corpus/ /verifier/corpus/
+COPY --from=loghub-v60 /loghub-6.0.ndjson /verifier/corpus/loghub-6.0.ndjson
 COPY probes/ /verifier/probes/
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
     && command -v chromium && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
-    && test -x /verifier/bog-v2.1.0 \
+    && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 \
+    && test -r /verifier/corpus/loghub-6.0.ndjson \
     && journalctl --version && systemd-journal-remote --version \
     && test "$(go env GOOS)" = linux \
     && go version | grep -Eq '^go version go1[.]27([.]| )'

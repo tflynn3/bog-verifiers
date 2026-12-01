@@ -22,3 +22,11 @@ byte before decoding UTF-8, so Unicode line separators inside JSON strings
 stay part of the event. The archived-corpus suite sends those record bytes
 unchanged. The seeded replays embed source lines in events with new timestamps
 and workload markers.
+
+The verifier image builds `loghub-6.0.ndjson` from checksum-pinned full
+archives. It takes the first 80,000 OpenSSH, 50,000 Apache, 20,000 Linux, and
+50,000 HDFS_v1 lines that decode as UTF-8, preserving their text and assigning
+successive microseconds from 2025-01-01T00:00:00Z. The resulting 200,000 lines
+occupy 31,292,643 bytes with SHA-256
+`ba6206c297c6c119b51a652ac45aa2d30708574aea3347da5723ec46ab207d99`.
+[Loghub full archives](https://zenodo.org/records/8196385)
