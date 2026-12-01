@@ -30,3 +30,11 @@ successive microseconds from 2025-01-01T00:00:00Z. The resulting 200,000 lines
 occupy 31,292,643 bytes with SHA-256
 `ba6206c297c6c119b51a652ac45aa2d30708574aea3347da5723ec46ab207d99`.
 [Loghub full archives](https://zenodo.org/records/8196385)
+
+For 6.1, the image takes the first 50,000 OpenSSH, 50,000 Apache, 25,000
+Linux, and 75,000 HDFS_v1 UTF-8 lines from those same pinned archives. It
+interleaves two OpenSSH, two Apache, one Linux, and three HDFS lines per
+group, keeping source order and replacing only the LF record separators.
+It bundles `loghub-6.1-level19.zst` and `loghub-6.1-level3.zst`, made with
+`zstd -T1` from the same LF-terminated byte stream. The bundled
+`loghub-6.1-sources.json` records the archive digests and mixed-stream SHA-256.

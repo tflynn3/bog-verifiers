@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -19,29 +20,49 @@ DATASETS = (
 )
 
 
-def write_prefix(archive, log_name, count, output, offset):
+@contextmanager
+def open_log(archive, log_name):
     is_zip = archive.suffix == ".zip"
     with (zipfile.ZipFile(archive) if is_zip else tarfile.open(archive)) as source:
         names = source.namelist() if is_zip else source.getnames()
         (member,) = [name for name in names if Path(name).name == log_name]
         with (source.open(member) if is_zip else source.extractfile(member)) as raw:
-            i = offset
-            for line in raw:
-                # Strip the record delimiter while preserving every other character.
-                content = line[:-2] if line.endswith(b"\r\n") else line.removesuffix(b"\n")
-                try:
-                    text = content.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                timestamp = "2025-01-01T00:00:00"
-                if i:
-                    timestamp += f".{i:06d}".rstrip("0")
-                row = {"ts": timestamp + "Z", "line": text}
-                output.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
-                i += 1
-                if i == offset + count:
-                    return
-            raise ValueError(f"{log_name} ended before {count} UTF-8 lines")
+            yield raw
+
+
+def write_prefix(archive, log_name, count, output, offset):
+    with open_log(archive, log_name) as raw:
+        i = offset
+        for line in raw:
+            # Strip the record delimiter while preserving every other character.
+            content = line[:-2] if line.endswith(b"\r\n") else line.removesuffix(b"\n")
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            timestamp = "2025-01-01T00:00:00"
+            if i:
+                timestamp += f".{i:06d}".rstrip("0")
+            row = {"ts": timestamp + "Z", "line": text}
+            output.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
+            i += 1
+            if i == offset + count:
+                return
+        raise ValueError(f"{log_name} ended before {count} UTF-8 lines")
+
+
+def download(archive, checksum):
+    url = f"https://zenodo.org/records/8196385/files/{archive.name}?download=1"
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
+    with archive.open("rb") as stream:
+        md5 = hashlib.md5(usedforsecurity=False)
+        sha256 = hashlib.sha256()
+        while chunk := stream.read(1024 * 1024):
+            md5.update(chunk)
+            sha256.update(chunk)
+    if md5.hexdigest() != checksum:
+        raise ValueError(f"unexpected Loghub archive checksum for {archive.name}")
+    return sha256.hexdigest()
 
 
 def build(destination):
@@ -49,14 +70,7 @@ def build(destination):
         offset = 0
         for filename, log_name, count, checksum in DATASETS:
             archive = Path(tmp) / filename
-            url = f"https://zenodo.org/records/8196385/files/{filename}?download=1"
-            subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
-            with archive.open("rb") as stream:
-                digest = hashlib.md5(usedforsecurity=False)
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
-            if digest.hexdigest() != checksum:
-                raise ValueError(f"unexpected Loghub archive checksum for {filename}")
+            download(archive, checksum)
             write_prefix(archive, log_name, count, output, offset)
             offset += count
             archive.unlink()
