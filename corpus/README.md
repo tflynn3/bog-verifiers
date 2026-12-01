@@ -23,8 +23,11 @@ stay part of the event. The archived-corpus suite sends those record bytes
 unchanged. The seeded replays embed source lines in events with new timestamps
 and workload markers.
 
-The verifier image builds `loghub-6.0.ndjson` from checksum-pinned full
-archives. It takes the first 80,000 OpenSSH, 50,000 Apache, 20,000 Linux, and
+The verifier image extracts its Loghub fixtures from
+`infrastructure/loghub-fixtures.tar.gz` and checks the bundle SHA-256 before
+use. The fixture builder `infrastructure/build_loghub_6_1.py` derives the
+bundle contents from checksum-pinned full archives. For `loghub-6.0.ndjson`,
+it takes the first 80,000 OpenSSH, 50,000 Apache, 20,000 Linux, and
 50,000 HDFS_v1 lines that decode as UTF-8, preserving their text and assigning
 successive microseconds from 2025-01-01T00:00:00Z. The resulting 200,000 lines
 occupy 31,292,643 bytes with SHA-256
@@ -38,3 +41,8 @@ group, keeping source order and replacing only the LF record separators.
 It bundles `loghub-6.1-level19.zst` and `loghub-6.1-level3.zst`, made with
 `zstd -T1` from the same LF-terminated byte stream. The bundled
 `loghub-6.1-sources.json` records the archive digests and mixed-stream SHA-256.
+
+For 6.2, the bundle includes the first 50,000 OpenSSH, 50,000 Apache,
+25,000 Linux, and 75,000 HDFS_v1 raw lines. These four files retain the
+original bytes and record delimiters. `LOGHUB-LICENSE` in the bundle contains
+the upstream license notice and citation.

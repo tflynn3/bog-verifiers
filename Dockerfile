@@ -32,12 +32,18 @@ RUN test "$(git rev-parse HEAD)" = e73c390adf2d80e3f7d6738798b884a1a8b472ca \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v6.1.0 ./cmd/bog
 
 FROM toolchain AS loghub
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 zstd \
+# Build from checksum-verified local excerpts so a Zenodo outage cannot block the verifier image.
+RUN apt-get update && apt-get install -y --no-install-recommends zstd \
     && rm -rf /var/lib/apt/lists/*
-COPY infrastructure/build_loghub_6_0.py infrastructure/build_loghub_6_1.py /fixtures/
-RUN python3 /fixtures/build_loghub_6_1.py /loghub \
+COPY infrastructure/loghub-fixtures.tar.gz /fixtures/
+RUN mkdir /loghub \
+    && printf '%s  %s\n' 06250e159a71a4763ef5debfd8fc5e39be0b616b1b4a6419daec644ee34f33ae /fixtures/loghub-fixtures.tar.gz | sha256sum -c - \
+    && tar -xzf /fixtures/loghub-fixtures.tar.gz -C /loghub \
     && printf '%s  %s\n' ba6206c297c6c119b51a652ac45aa2d30708574aea3347da5723ec46ab207d99 /loghub/loghub-6.0.ndjson \
-        | sha256sum -c -
+        | sha256sum -c - \
+    && zstd -q -T1 -19 /loghub/loghub-6.1.log -o /loghub/loghub-6.1-level19.zst \
+    && zstd -q -T1 -3 /loghub/loghub-6.1.log -o /loghub/loghub-6.1-level3.zst \
+    && rm /loghub/loghub-6.1.log
 
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"

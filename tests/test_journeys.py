@@ -1,5 +1,6 @@
 """Regressions for the release acceptance journeys profile."""
 from contextlib import nullcontext, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import types
 import unittest
@@ -18,6 +20,8 @@ sys.path.insert(0, str(ROOT))
 import journeys
 import verify
 from infrastructure import build_loghub_6_0
+
+LOGHUB_BUNDLE = ROOT / "infrastructure" / "loghub-fixtures.tar.gz"
 
 
 def script(body):
@@ -191,11 +195,12 @@ class JourneysTest(unittest.TestCase):
         corpus = package / "corpus"
         prefixes = corpus / "loghub-6.2"
         prefixes.mkdir(parents=True)
-        # Feed the real J1 fixture loop so it reaches startup. The baseline
-        # exits immediately, before either journey can ingest or benchmark.
-        for source, rows in (("SSH", 50_000), ("Apache", 50_000),
-                             ("Linux", 25_000), ("HDFS", 75_000)):
-            (prefixes / f"{source}.log").write_bytes(b"fixture line\n" * rows)
+        # Use the image's actual fixture bytes. The baseline exits before
+        # either journey can ingest or benchmark.
+        with tarfile.open(LOGHUB_BUNDLE) as bundle:
+            for name in ("SSH.log", "Apache.log", "Linux.log", "HDFS.log"):
+                with bundle.extractfile(f"loghub-6.2/{name}") as source, (prefixes / name).open("wb") as target:
+                    shutil.copyfileobj(source, target)
 
         ids = ["bog/6.2/O1/J1", "bog/6.2/O1/J2"]
         results = journeys.run_journeys(ids, registry, self.binary, corpus, timeout=10, directory=directory)
@@ -209,6 +214,17 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(result["status"], "rejected", result)
                     self.assertIn("GET /ready to return 200", result["diagnostic"])
                     self.assertIn("process exit 42 (6.2 smoke baseline launched)", result["diagnostic"])
+
+    def test_loghub_bundle_preserves_frozen_fixture_inputs(self):
+        with tarfile.open(LOGHUB_BUNDLE) as bundle:
+            for name, rows in (("SSH.log", 50_000), ("Apache.log", 50_000),
+                               ("Linux.log", 25_000), ("HDFS.log", 75_000)):
+                with self.subTest(fixture=name), bundle.extractfile(f"loghub-6.2/{name}") as raw:
+                    self.assertEqual(sum(1 for _ in raw), rows)
+            with bundle.extractfile("loghub-6.1-sources.json") as sources, \
+                 bundle.extractfile("loghub-6.1.log") as mixed:
+                manifest = json.load(sources)
+                self.assertEqual(manifest["raw_sha256"], hashlib.sha256(mixed.read()).hexdigest())
 
     def test_loghub_content_endpoint_and_fallback_verify_archive_bytes(self):
         archive = Path(self.tmp.name) / "SSH.tar.gz"
