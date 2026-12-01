@@ -27,6 +27,7 @@ CORPUS_DIR = HERE / "corpus"
 JOURNEY_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}/[0-9]+[.][0-9]+/O[0-9]+/J[0-9]+$")
 DEFAULT_TIMEOUT = int(os.environ.get("SLIPWAY_PARAM_JOURNEY_TIMEOUT", "180"))
 MESSAGE_LIMIT = 400
+JOURNAL_STAT_REPAIR = {"bog/4.3/O1/J2", "bog/4.3/O1/J3"}
 
 
 def requested_journeys(raw):
@@ -61,8 +62,11 @@ def last_line(text):
 
 def run_journey(journey_id, script, binary, corpus, timeout):
     with tempfile.TemporaryDirectory(prefix="bog-journey-") as tmp:
-        command = [sys.executable, "-B", str(script), "--bog", str(binary), "--workdir", tmp,
-                   "--corpus", str(corpus), "--journey", journey_id]
+        command = [sys.executable, "-B"]
+        if journey_id in JOURNAL_STAT_REPAIR:
+            command.append(str(HERE / "journeys" / "repairs" / "journal_stat.py"))
+        command.extend([str(script), "--bog", str(binary), "--workdir", tmp,
+                        "--corpus", str(corpus), "--journey", journey_id])
         started = time.monotonic()
         try:
             proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,

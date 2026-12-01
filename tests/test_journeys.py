@@ -1,14 +1,17 @@
 """Regressions for the release acceptance journeys profile."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -157,6 +160,86 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(code, 1, diagnostic)
                 self.assertIn("GET /healthz to return 200", diagnostic)
                 self.assertIn("process exit 42 (project mappings candidate started)", diagnostic)
+
+    def test_frozen_native_journal_journeys_check_append_and_reject_replacement(self):
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+        machine_id = "2" * 32
+        build_path = Path(self.tmp.name)
+        default_root = build_path / "journal"
+        default_fixture = default_root / machine_id / "system.journal"
+        default_fixture.parent.mkdir(parents=True)
+        seed = b"seed journal"
+        default_fixture.write_bytes(seed)
+        join_path = Path.__truediv__
+        read_text = Path.read_text
+
+        def join(path, name):
+            return join_path(default_root if path == Path("/var/log/journal") else path, name)
+
+        def read(path, *args, **kwargs):
+            if path == Path("/etc/machine-id"):
+                return machine_id + "\n"
+            return read_text(path, *args, **kwargs)
+
+        for journey_id, project, kind, final_rows in (
+            ("bog/4.3/O1/J2", "beta", "explicit", 2),
+            ("bog/4.3/O1/J3", "alpha", "default", 3),
+        ):
+            for replace in (False, True):
+                with self.subTest(journey=journey_id, replace=replace):
+                    writes = []
+                    queries = []
+
+                    def writer(command, **kwargs):
+                        path = Path(command[2].split("=", 1)[1])
+
+                        def write(data, timeout):
+                            if replace and path.exists():
+                                replacement = path.with_suffix(".replacement")
+                                replacement.write_bytes(path.read_bytes())
+                                replacement.replace(path)
+                            with path.open("ab") as stream:
+                                stream.write(data)
+                            writes.append(path)
+
+                        return Mock(stdin=io.BytesIO(), returncode=0, communicate=write)
+
+                    def request(bog, method, route, **kwargs):
+                        requested_project = route.split("/")[2]
+                        queries.append(requested_project)
+                        rows = []
+                        if requested_project == project:
+                            count = 1 if len(queries) == 1 else final_rows
+                            rows = [{"ts": f"2026-01-02T00:00:{n:02d}Z",
+                                     "line": f"{kind} journal record {n}"} for n in range(1, count + 1)]
+                        return 200, {}, "\n".join(map(json.dumps, rows)).encode()
+
+                    def run_python(command, **kwargs):
+                        output = io.StringIO()
+                        with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
+                             patch.object(sys, "argv", command[2:]), redirect_stdout(output):
+                            sys.path.insert(0, str(directory))
+                            from lib import Bog
+                            with patch.object(Bog, "start"), patch.object(Bog, "stop", return_value=0), \
+                                 patch.object(Bog, "request", request), self.assertRaises(SystemExit) as exit:
+                                runpy.run_path(command[2], run_name="__main__")
+                        return subprocess.CompletedProcess(command, exit.exception.code, output.getvalue(), "")
+
+                    with patch.object(subprocess, "run", run_python), patch.object(subprocess, "Popen", writer), \
+                         patch.object(shutil, "which", return_value="/test/journal-tool"), \
+                         patch.object(Path, "__truediv__", join), patch.object(Path, "read_text", read):
+                        result, = journeys.run_journeys([journey_id], registry, self.binary, directory=directory)
+                    other = "beta" if project == "alpha" else "alpha"
+                    self.assertEqual(len(writes), (1 if kind == "default" else 2))
+                    self.assertEqual(default_fixture.read_bytes(), seed)
+                    if replace:
+                        self.assertEqual(result["status"], "infra_error", result)
+                        self.assertIn("instead of appending in place", result["diagnostic"])
+                        self.assertEqual(queries, [project, other])
+                    else:
+                        self.assertEqual(result["status"], "passed", result)
+                        self.assertEqual(queries, [project, other, project, other])
 
     def test_main_writes_passed_record_and_rejection(self):
         fake = types.SimpleNamespace(
