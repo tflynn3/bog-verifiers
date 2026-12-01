@@ -1,0 +1,212 @@
+--- a/codex-mcp/server.py
++++ b/codex-mcp/server.py
+@@ -10,6 +10,7 @@
+
+ import asyncio
+ import base64
++import codecs
+ import hashlib
+ import json
+ import os
+@@ -4456,6 +4457,68 @@
+     return _run([BOG_LINUX, *args], cwd=str(repo_dir), env=env, timeout=REVIEW_CHECK_TIMEOUT + 60)
+
+
++def _review_race(repo_dir: Path, args: tuple[str, ...], log: Path) -> subprocess.CompletedProcess:
++    """Stream SSH output while keeping a complete transcript outside the checkout."""
++    runner_timeout = min(REVIEW_CHECK_TIMEOUT, 300)
++    deadline = time.monotonic() + runner_timeout + 60
++    env = _agent_env({"BOG_LINUX_TIMEOUT": str(runner_timeout)})
++    cmd = [BOG_LINUX, *args]
++    decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
++    timed_out = False
++    with log.open("wb") as transcript, log.open("rb") as stream, subprocess.Popen(
++        cmd, cwd=repo_dir, env=env, stdin=subprocess.DEVNULL,
++        stdout=transcript, stderr=subprocess.STDOUT,
++    ) as proc:
++        while proc.poll() is None:
++            sys.stderr.write(decode.decode(stream.read()))
++            sys.stderr.flush()
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                timed_out = True
++                proc.terminate()
++                try:
++                    proc.wait(timeout=5)
++                except subprocess.TimeoutExpired:
++                    proc.kill()
++                    proc.wait()
++                break
++            time.sleep(min(0.2, remaining))
++        sys.stderr.write(decode.decode(stream.read(), final=True))
++        sys.stderr.flush()
++    err = f"[codex-mcp] command timed out after {runner_timeout + 60}s" if timed_out else ""
++    if err:
++        with log.open("a", encoding="utf-8") as transcript:
++            transcript.write(f"\n{err}\n")
++    return subprocess.CompletedProcess(cmd, 124 if timed_out else proc.returncode,
++                                       log.read_text(errors="replace"), err)
++
++
++def _review_race_events(output: str) -> tuple[str, bool]:
++    last_package = last_test = None
++    test_timed_out = False
++    for line in output.splitlines():
++        if not line.startswith("{"):
++            continue
++        try:
++            event = json.loads(line)
++        except json.JSONDecodeError:
++            continue
++        if not event.get("Package"):
++            continue
++        if event.get("Test"):
++            last_test = event
++        else:
++            last_package = event
++        test_timed_out |= event.get("Output", "").startswith("panic: test timed out after ")
++
++    def describe(event):
++        if event is None:
++            return "none"
++        return " ".join(str(event[key]) for key in ("Package", "Test", "Action") if key in event)
++
++    return f"last package event: {describe(last_package)}\nlast test event: {describe(last_test)}", test_timed_out
++
++
+ _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+ _GO_FLAG_VAR_RE = re.compile(
+     r'\.\s*(?:String|Int|Int64|Uint|Uint64|Bool|Float64|Duration|Text)Var\(\s*[^,]+,\s*"([A-Za-z0-9_-]+)"'
+@@ -4603,8 +4666,8 @@
+ ) -> tuple[str, str]:
+     """Run deterministic Linux checks for a candidate before the LLM review.
+
+-    Returns (verdict, report): verdict is "pass", "fail", "infrastructure" (retry), or
+-    "unavailable" (runner unreachable; review proceeds without evidence). Before this, 76% of
++    Returns (verdict, report): verdict is "pass", "fail", "infrastructure" (retry),
++    "inconclusive" (deadline without a test verdict), or "unavailable" (runner unreachable; review proceeds without evidence). Before this, 76% of
+     reviews hit the read-only sandbox and approved or rejected without running a single test.
+     """
+     names = _run(["git", "diff", "--name-only", f"{base_commit}..{candidate_commit}"], cwd=str(repo_dir)).stdout.split()
+@@ -4633,21 +4696,48 @@
+                 "`go mod tidy && go mod vendor` and commit `vendor/`.",
+             )
+
++    race_dir = None
++
+     def step(label: str, *args: str, retry: bool = False) -> bool:
+-        nonlocal verdict
+-        res = _bog_linux(repo_dir, *args)
+-        if res.returncode != 0 and retry and res.returncode not in (75, 124, 255):
++        nonlocal verdict, race_dir
++        race = args[0] == "test"
++        if race:
++            root = STATE_DIR / "review-race"
++            root.mkdir(mode=0o700, parents=True, exist_ok=True)
++            race_dir = Path(tempfile.mkdtemp(prefix=f"{candidate_commit[:12]}-", dir=root))
++
++        def run(attempt):
++            if race:
++                return _review_race(repo_dir, args, race_dir / f"attempt-{attempt}.log")
++            return _bog_linux(repo_dir, *args)
++
++        res = run(1)
++        events, test_timed_out = _review_race_events(res.stdout) if race else ("", False)
++        if res.returncode != 0 and retry and res.returncode not in (75, 124, 137, 255) and not test_timed_out:
+             first = res
+-            res = _bog_linux(repo_dir, *args)  # one re-run so a single flake isn't blamed on the builder
++            res = run(2)
++            if race:
++                sections.append(f"First race attempt (exit {first.returncode})\n{events}\n"
++                                f"{first.stdout[-3000:]}")
++                events, test_timed_out = _review_race_events(res.stdout)
+             if res.returncode == 0:
+                 label += " (passed on re-run; first run failed: possible flake)"
+-                sections.append(f"$ bog-linux {' '.join(args)}  [first run]\n{(first.stdout + first.stderr)[-3000:]}")
+         out = (res.stdout + res.stderr).strip()
+-        if (res.returncode == 75 and "bog-linux: runner slot unavailable" in out) or (
+-            res.returncode == 124 and "[codex-mcp] command timed out after" in out
+-        ):
++        if race:
++            sections.append(f"Race transcripts: {race_dir}\n{events}")
++        if res.returncode == 75 and "bog-linux: runner slot unavailable" in out:
+             verdict = "infrastructure"
+             sections.append(f"$ bog-linux {' '.join(args)}\n[runner infrastructure failure] {out[-1000:]}")
++            return False
++        if res.returncode in (124, 137) and not test_timed_out:
++            verdict = "inconclusive"
++            sections.append(f"$ bog-linux {' '.join(args)}\n[deadline without a Go test timeout verdict] {out[-1000:]}")
++            return False
++        if test_timed_out:
++            verdict = "fail"
++            timeout_line = next(line for line in out.splitlines() if "panic: test timed out after " in line)
++            sections.append(f"$ bog-linux {' '.join(args)}\n[Go test timeout] {events}\n"
++                            f"{timeout_line}\nFull goroutine dump and emitted child logs: {race_dir}")
+             return False
+         if res.returncode == 255 or "Could not resolve hostname" in out or "Connection refused" in out:
+             verdict = "unavailable"
+@@ -4662,8 +4752,9 @@
+     if step("build", "build", "./..."):
+         if pkgs:
+             step("vet", "vet", *pkgs)
+-            if verdict not in ("unavailable", "infrastructure"):
+-                step("test", "test", "-race", "-count=1", *pkgs, retry=True)
++            if verdict not in ("unavailable", "infrastructure", "inconclusive"):
++                go_timeout = max(1, min(REVIEW_CHECK_TIMEOUT, 300) - 60)
++                step("test", "test", "-race", "-json", "-count=1", f"-timeout={go_timeout}s", *pkgs, retry=True)
+         if verdict == "pass" and ui_artifacts_dir is not None and _touches_ui_paths(names):
+             ui_artifacts_dir.mkdir(parents=True, exist_ok=True)
+             step("Playwright UI & Desktop/Mobile screenshot check", "ui-inspect", "--out-dir", str(ui_artifacts_dir), retry=True)
+@@ -4671,6 +4762,8 @@
+         f"Deterministic Linux checks for {candidate_commit} (touched packages: {', '.join(pkgs) or 'none'})\n\n"
+         + "\n\n".join(sections)
+     )
++    if race_dir is not None:
++        (race_dir / "checks.txt").write_text(report, encoding="utf-8")
+     return verdict, report
+
+
+@@ -4756,6 +4849,9 @@
+         )
+         if check_verdict == "infrastructure":
+             return {"error": "Linux review infrastructure failed; retry checks: " + check_report[-3500:]}
++        if check_verdict == "inconclusive":
++            return {"error": "Linux review deadline was inconclusive; compare baseline and candidate by package: "
++                             + check_report[-3500:]}
+         if check_verdict == "fail":
+             return {
+                 "approved": False,
+--- a/codex-mcp/test_context_budget.py
++++ b/codex-mcp/test_context_budget.py
+@@ -1212,21 +1212,28 @@
+             repo = Path(td)
+             (repo / "pkg").mkdir()
+             diff = subprocess.CompletedProcess(["git"], 0, stdout="pkg/a.go\n", stderr="")
++            test_timeout = '{"Package":"bog/pkg","Action":"output","Output":"panic: test timed out after 4m"}'
+             for code, message, expected in (
+                 (75, "bog-linux: runner slot unavailable", "infrastructure"),
+-                (124, "[codex-mcp] command timed out after 360s", "infrastructure"),
+-                (124, "bog-linux: command exceeded 300s on runner", "fail"),
++                (124, "[codex-mcp] command timed out after 360s", "inconclusive"),
++                (124, "bog-linux: command exceeded 300s on runner", "inconclusive"),
++                (1, test_timeout, "fail"),
+             ):
++                race = subprocess.CompletedProcess([], code, message, "")
+                 with self.subTest(message=message), patch.object(server, "_run", return_value=diff), patch.object(
++                    server, "STATE_DIR", repo
++                ), patch.object(server, "_review_race", return_value=race) as run_race, patch.object(
+                     server, "_bog_linux", side_effect=[
+                         subprocess.CompletedProcess([], 0, "", ""),
+                         subprocess.CompletedProcess([], 0, "", ""),
+-                        subprocess.CompletedProcess([], code, "", message),
+                     ]
+                 ):
+                     verdict, report = server._review_checks(repo, "a" * 40, "b" * 40)
+                     self.assertEqual(verdict, expected)
+                     self.assertIn(message, report)
++                    args = run_race.call_args.args[1]
++                    self.assertIn("-json", args)
++                    self.assertIn(f"-timeout={max(1, min(server.REVIEW_CHECK_TIMEOUT, 300) - 60)}s", args)
+             self.assertFalse(server._review_ran({"error": "Linux review infrastructure failed"}))
+
+     def test_check_frozen_journeys_untouched(self):
