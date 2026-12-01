@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import journeys
 import verify
+from infrastructure import build_loghub_6_0
 
 
 def script(body):
@@ -178,6 +179,60 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(code, 1, diagnostic)
         self.assertIn("GET /healthz to return 200", diagnostic)
         self.assertIn("process exit 42 (project limits candidate started)", diagnostic)
+
+    def test_frozen_rare_literal_journeys_execute_from_registry(self):
+        package = Path(self.tmp.name) / "verifier"
+        directory = package / "journeys"
+        shutil.copytree(ROOT / "journeys", directory)
+        registry = journeys.load_registry(directory)
+        baseline = package / "bog-v6.1.0"
+        baseline.write_text("#!/bin/sh\necho '6.2 smoke baseline launched' >&2\nexit 42\n")
+        baseline.chmod(0o755)
+        corpus = package / "corpus"
+        prefixes = corpus / "loghub-6.2"
+        prefixes.mkdir(parents=True)
+        # Feed the real J1 fixture loop so it reaches startup. The baseline
+        # exits immediately, before either journey can ingest or benchmark.
+        for source, rows in (("SSH", 50_000), ("Apache", 50_000),
+                             ("Linux", 25_000), ("HDFS", 75_000)):
+            (prefixes / f"{source}.log").write_bytes(b"fixture line\n" * rows)
+
+        ids = ["bog/6.2/O1/J1", "bog/6.2/O1/J2"]
+        results = journeys.run_journeys(ids, registry, self.binary, corpus, timeout=10, directory=directory)
+        self.assertEqual([result["name"] for result in results], ids)
+        for result in results:
+            with self.subTest(journey=result["name"]):
+                if result["name"] == ids[0] and not sys.platform.startswith("linux"):
+                    self.assertEqual(result["status"], "infra_error", result)
+                    self.assertIn("Linux /proc is required", result["diagnostic"])
+                else:
+                    self.assertEqual(result["status"], "rejected", result)
+                    self.assertIn("GET /ready to return 200", result["diagnostic"])
+                    self.assertIn("process exit 42 (6.2 smoke baseline launched)", result["diagnostic"])
+
+    def test_loghub_content_endpoint_and_fallback_verify_archive_bytes(self):
+        archive = Path(self.tmp.name) / "SSH.tar.gz"
+        api = "https://zenodo.org/api/records/8196385/files/SSH.tar.gz/content"
+        web = "https://zenodo.org/records/8196385/files/SSH.tar.gz?download=1"
+        # Known digests for the bytes written by the simulated downloader.
+        md5 = "900150983cd24fb0d6963f7d28e17f72"
+        sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+        for case, expected in (("api", [api]), ("fallback", [api, web]), ("corrupt", [api])):
+            with self.subTest(case=case):
+                def curl(command, *, check):
+                    self.assertTrue(check)
+                    if case == "fallback" and command[-1] == api:
+                        raise subprocess.CalledProcessError(22, command)
+                    Path(command[-2]).write_bytes(b"corrupt" if case == "corrupt" else b"abc")
+
+                with patch.object(build_loghub_6_0.subprocess, "run", side_effect=curl) as run:
+                    if case == "corrupt":
+                        with self.assertRaisesRegex(ValueError, "unexpected Loghub archive checksum"):
+                            build_loghub_6_0.download(archive, md5)
+                    else:
+                        self.assertEqual(build_loghub_6_0.download(archive, md5), sha256)
+                self.assertEqual([call.args[0][-1] for call in run.call_args_list], expected)
 
     def test_project_limits_repair_checks_monitor_views_through_release(self):
         path = "/projects/a/ingest"

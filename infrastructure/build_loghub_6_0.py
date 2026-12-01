@@ -52,8 +52,15 @@ def write_prefix(archive, log_name, count, output, offset):
 
 
 def download(archive, checksum):
-    url = f"https://zenodo.org/records/8196385/files/{archive.name}?download=1"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
+    # The public download route can return 403. The record's content API
+    # serves the same archive, which must still match the frozen checksum.
+    api = f"https://zenodo.org/api/records/8196385/files/{archive.name}/content"
+    web = f"https://zenodo.org/records/8196385/files/{archive.name}?download=1"
+    curl = ["curl", "-fsSL", "--retry", "3", "--connect-timeout", "10", "-o", str(archive)]
+    try:
+        subprocess.run([*curl, api], check=True)
+    except subprocess.CalledProcessError:
+        subprocess.run([*curl, web], check=True)
     with archive.open("rb") as stream:
         md5 = hashlib.md5(usedforsecurity=False)
         sha256 = hashlib.sha256()
