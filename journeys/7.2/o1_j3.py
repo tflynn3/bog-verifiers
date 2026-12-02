@@ -13,7 +13,7 @@ BASELINE = JOURNEYS.parent / "bog-v7.1.0"
 
 
 def seed(args, bog, corpus, *, candidate):
-    with managed(bog, args.deadline):
+    with managed(bog, args.deadline, require_success=True):
         with watch_peak(bog) if candidate else nullcontext():
             boot(args, bog)
             deadline = min(args.deadline - 2, phase(args, 35))

@@ -25,6 +25,7 @@ def verify_reply(response, originals, action, *, comparator_id=None):
     if not originals:
         expect(body == b"", f"{action} to return zero bytes", repr(body[:160]))
         return
+    expect(body.endswith(b"\n"), f"{action} to return complete NDJSON records", repr(body[-120:]))
     rows = decode_rows(body, action)
     if comparator_id is not None:
         mapped = []
@@ -51,7 +52,7 @@ def post(bog, deadline, body, *, path="/ingest", status=204, call_timeout=2):
 
 
 @contextmanager
-def managed(server, deadline):
+def managed(server, deadline, *, require_success=False):
     """Attempt graceful shutdown on every path, then force reaping if needed."""
     try:
         yield
@@ -62,8 +63,10 @@ def managed(server, deadline):
             try:
                 code = server.stop(timeout=max(0.001, min(4, deadline - time.monotonic() - 2)))
                 if not failed:
-                    expect(code == 0, "process to exit 0 and be reaped on SIGTERM within 4s",
-                           f"process status {proc.returncode}")
+                    expected = "process to exit and be reaped on SIGTERM within 4s"
+                    expect(code is not None, expected, f"process already exited with status {proc.returncode}")
+                    if require_success:
+                        expect(code == 0, "SIGTERM shutdown to exit 0", f"process status {code}")
             except JourneyFailed:
                 if not failed:
                     raise

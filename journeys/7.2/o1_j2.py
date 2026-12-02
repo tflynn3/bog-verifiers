@@ -7,7 +7,6 @@ import os
 import select
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import time
@@ -67,25 +66,25 @@ def dispatch_slot(writer, reader, insert, post_status, body, path, action, deadl
     with wire_deadline(min(deadline, time.monotonic() + 1), f"{action} GET to complete within 1s"):
         dispatched = time.perf_counter_ns()
         reader.request("GET", path)
-        # If any POST bytes are already readable after GET send, their order
-        # relative to dispatch is ambiguous. Exclude that slot from overlap.
-        pending = bool(select.select([writer.sock], [], [], 0)[0])
+        # A POST socket still unreadable after GET dispatch proves that its
+        # first response byte had yet to arrive when the probe was dispatched.
+        sampled = time.perf_counter_ns()
+        post_readable, _, _ = select.select([writer.sock], [], [], 0)
+        overlaps = sent < dispatched < sampled and not post_readable
         with reader.getresponse() as response:
             first = response.readline()
             completed = time.perf_counter_ns()
-            expect(not first or first.endswith(b"\n"), f"{action} to return a complete NDJSON row",
-                   f"unterminated row {first[:120]!r}")
+            expect(first.endswith(b"\n") if first else response.length in (None, 0),
+                   f"{action} to return a complete NDJSON row or clean empty EOF",
+                   f"unterminated row {first[:120]!r}" if first else f"{response.length} declared bytes missing")
             reply = response.status, dict(response.getheaders()), first + response.read()
 
     with wire_deadline(deadline, f"{action} concurrent POST to return HTTP {post_status}"):
-        first_post_byte = writer.sock.recv(1, socket.MSG_PEEK)
-        post_received = time.perf_counter_ns()
-        expect(first_post_byte, f"{action} concurrent POST to return a response", "socket EOF")
         with writer.getresponse() as response:
             result = response.read()
             expect(response.status == post_status, f"{action} concurrent POST to return HTTP {post_status}",
                    f"HTTP {response.status}, body {result[:120]!r}")
-    return reply, completed - dispatched, not pending and sent < dispatched < post_received
+    return reply, completed - dispatched, overlaps
 
 
 def originals(index):
