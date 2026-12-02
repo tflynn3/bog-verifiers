@@ -61,6 +61,23 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 986001571e80dcd8667ba7095c4c3c08d5cffaf7 \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.2.0 ./cmd/bog
 
+FROM toolchain AS bog-75-baseline
+RUN git clone -q --depth 1 --branch v7.4.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = fba6edc73c90d99988d1ef2af14fcbacb4d9f51a \
+    && go build -mod=readonly -trimpath -o /bog-7.5-baseline ./cmd/bog
+
+FROM toolchain AS sqlite-75
+RUN apt-get update && apt-get install -y --no-install-recommends unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 https://www.sqlite.org/2022/sqlite-amalgamation-3400100.zip -o /sqlite.zip \
+    && printf '%s  %s\n' 49112cc7328392aa4e3e5dae0b2f6736d0153430143d21f69327788ff4efe734 /sqlite.zip | sha256sum -c - \
+    && unzip -q /sqlite.zip -d /sqlite
+WORKDIR /sqlite/sqlite-amalgamation-3400100
+RUN cc -O2 -DSQLITE_ENABLE_FTS5 -o /sqlite3-7.5 shell.c sqlite3.c -ldl -lpthread -lm \
+    && test "$(/sqlite3-7.5 -batch -bail :memory: \
+        "CREATE VIRTUAL TABLE probe USING fts5(line,tokenize='trigram case_sensitive 1'); SELECT sqlite_version();")" = 3.40.1
+
 FROM toolchain AS raw-search-tools
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
@@ -139,6 +156,8 @@ COPY --from=bog-v63 /bog-v6.3.0 /verifier/bog-v6.3.0
 COPY --from=bog-v70 /bog-v7.0.0 /verifier/bog-v7.0.0
 COPY --from=bog-v71 /bog-v7.1.0 /verifier/bog-v7.1.0
 COPY --from=bog-v72 /bog-v7.2.0 /verifier/bog-v7.2.0
+COPY --from=bog-75-baseline /bog-7.5-baseline /verifier/bog-7.5-baseline
+COPY --from=sqlite-75 /sqlite3-7.5 /verifier/sqlite3-7.5
 COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
 COPY corpus/ /verifier/corpus/
@@ -154,6 +173,7 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
     && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
+    && test -x /verifier/bog-7.5-baseline && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
     && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
     && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
     && command -v victoria-logs-1.55.0 && command -v rg \
