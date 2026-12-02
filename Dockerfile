@@ -49,6 +49,25 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 9b0c5c3ec9c0cc758373f637cb6a12e7af6d3bff \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.0.0 ./cmd/bog
 
+FROM toolchain AS bog-v71
+RUN git clone -q --depth 1 --branch v7.1.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = faae5e97e772201f796fd4ba8b5ae11e33cda8fa \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.1.0 ./cmd/bog
+
+FROM toolchain AS victoria-logs
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha=de97e0adeca3514fb6f71e8cbdd60a81736a2352734d237c7393e160eda68111 ;; \
+      arm64) sha=6a59e85ad50f6147282d84587586ce988debf333a263d957efd6045a968b12a7 ;; \
+      *) exit 2 ;; \
+    esac; \
+    curl -fsSL --retry 3 "https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.55.0/victoria-logs-linux-$arch-v1.55.0.tar.gz" -o /victoria.tar.gz; \
+    printf '%s  %s\n' "$sha" /victoria.tar.gz | sha256sum -c -; \
+    tar -xzf /victoria.tar.gz -O victoria-logs-prod > /victoria-logs-1.55.0; \
+    chmod 0755 /victoria-logs-1.55.0
+
 FROM toolchain AS loghub
 # Build from checksum-verified local excerpts so a Zenodo outage cannot block the verifier image.
 RUN apt-get update && apt-get install -y --no-install-recommends zstd \
@@ -66,7 +85,7 @@ RUN mkdir /loghub \
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
-RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation sqlite3 systemd systemd-journal-remote zstd \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation ripgrep sqlite3 systemd systemd-journal-remote zstd \
     && ln -s /lib/systemd/systemd-journal-remote /usr/local/bin/systemd-journal-remote \
     && rm -rf /var/lib/apt/lists/*
 # Release 4.3 exercises the real default journal in the verifier's isolated filesystem.
@@ -94,14 +113,21 @@ COPY --from=bog-v61 /bog-v6.1.0 /verifier/bog-v6.1.0
 COPY --from=bog-v62 /bog-v6.2.0 /verifier/bog-v6.2.0
 COPY --from=bog-v63 /bog-v6.3.0 /verifier/bog-v6.3.0
 COPY --from=bog-v70 /bog-v7.0.0 /verifier/bog-v7.0.0
+COPY --from=bog-v71 /bog-v7.1.0 /verifier/bog-v7.1.0
+COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
 COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN python3 -B /verifier/journeys/7.1/fixture.py > /verifier/corpus/bog-7.1-history.ndjson
+RUN python3 -B /verifier/journeys/7.2/dataset.py /verifier/corpus \
+    && zstd -q -T1 -3 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level3.zst \
+    && zstd -q -T1 -19 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level19.zst \
+    && rm /verifier/corpus/bog-7.2-comparators.ndjson
 RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
     && command -v chromium && command -v zstd && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
+    && test -x /verifier/bog-v7.1.0 && command -v victoria-logs-1.55.0 && command -v rg \
     && test "$(sqlite3 -batch -bail :memory: 'CREATE VIRTUAL TABLE probe USING fts5(line); SELECT sqlite_version();')" = 3.40.1 \
     && test -r /verifier/corpus/bog-blackbox/fixture.json.gz \
     && test -r /verifier/corpus/loghub-6.0.ndjson \
