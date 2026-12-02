@@ -55,6 +55,30 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = faae5e97e772201f796fd4ba8b5ae11e33cda8fa \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.1.0 ./cmd/bog
 
+FROM toolchain AS bog-v72
+RUN git clone -q --depth 1 --branch v7.2.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 986001571e80dcd8667ba7095c4c3c08d5cffaf7 \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.2.0 ./cmd/bog
+
+FROM toolchain AS raw-search-tools
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) target=x86_64-unknown-linux-musl; sha=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e ;; \
+      arm64) target=aarch64-unknown-linux-gnu; sha=c827481c4ff4ea10c9dc7a4022c8de5db34a5737cb74484d62eb94a95841ab2f ;; \
+      *) exit 2 ;; \
+    esac; \
+    mkdir /tools /zstd-src; \
+    curl -fsSL --retry 3 "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-$target.tar.gz" -o /rg.tar.gz; \
+    printf '%s  %s\n' "$sha" /rg.tar.gz | sha256sum -c -; \
+    tar -xzf /rg.tar.gz -O "ripgrep-14.1.1-$target/rg" > /tools/rg; \
+    chmod 0755 /tools/rg; \
+    curl -fsSL --retry 3 "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7" -o /zstd.tar.gz; \
+    printf '%s  %s\n' 37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3 /zstd.tar.gz | sha256sum -c -; \
+    tar -xzf /zstd.tar.gz --strip-components=1 -C /zstd-src; \
+    make -C /zstd-src/programs -j2 zstd HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0; \
+    install -m 0755 /zstd-src/programs/zstd /tools/zstd
+
 FROM toolchain AS victoria-logs
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
@@ -114,6 +138,8 @@ COPY --from=bog-v62 /bog-v6.2.0 /verifier/bog-v6.2.0
 COPY --from=bog-v63 /bog-v6.3.0 /verifier/bog-v6.3.0
 COPY --from=bog-v70 /bog-v7.0.0 /verifier/bog-v7.0.0
 COPY --from=bog-v71 /bog-v7.1.0 /verifier/bog-v7.1.0
+COPY --from=bog-v72 /bog-v7.2.0 /verifier/bog-v7.2.0
+COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
 COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
@@ -127,7 +153,10 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && command -v chromium && command -v zstd && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
-    && test -x /verifier/bog-v7.1.0 && command -v victoria-logs-1.55.0 && command -v rg \
+    && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
+    && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
+    && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
+    && command -v victoria-logs-1.55.0 && command -v rg \
     && test "$(sqlite3 -batch -bail :memory: 'CREATE VIRTUAL TABLE probe USING fts5(line); SELECT sqlite_version();')" = 3.40.1 \
     && test -r /verifier/corpus/bog-blackbox/fixture.json.gz \
     && test -r /verifier/corpus/loghub-6.0.ndjson \
