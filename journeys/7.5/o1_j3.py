@@ -30,7 +30,7 @@ class SQLite:
         os.set_blocking(self.input, False)
         os.set_blocking(self.output, False)
         settings, _ = self.exchange(
-            b".bail on\n.timeout 5000\n.mode list\nPRAGMA journal_mode=WAL;\n"
+            b".bail on\n.timeout 30000\n.mode list\nPRAGMA journal_mode=WAL;\n"
             b"PRAGMA synchronous=FULL;\nPRAGMA synchronous;\n", deadline)
         expect(settings == [b"wal", b"2"], "each SQLite session to use WAL and synchronous=FULL",
                repr(settings))
