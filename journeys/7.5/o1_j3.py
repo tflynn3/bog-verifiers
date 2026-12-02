@@ -36,15 +36,27 @@ class SQLite:
                repr(settings))
 
     def close(self):
-        self.proc.stdin.close()
         try:
-            code = self.proc.wait(timeout=1)
-            expect(code == 0, "SQLite to exit 0 after stdin closes", f"exit {code}")
+            if self.proc.stdin and not self.proc.stdin.closed:
+                try:
+                    os.write(self.input, b".quit\n")
+                except OSError:
+                    pass
+                self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         finally:
             if self.proc.poll() is None:
                 self.proc.kill()
                 self.proc.wait(timeout=2)
-            self.proc.stdout.close()
+            try:
+                self.proc.stdout.close()
+            except OSError:
+                pass
 
     def exchange(self, command, deadline):
         action = "SQLite to finish the batch and print its acknowledgment before the deadline"

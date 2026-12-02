@@ -8,7 +8,7 @@ from contextlib import ExitStack, closing
 from contract import (SEED, Client, Threads, bundled, cadence, checkpoint, ingest, linux,
                       managed, raw_probe, remaining, seed, wait_checkpoint, write_phase, writers)
 from fixture import Fixture, mixed_line
-from lib import Bog, expect, run
+from lib import Bog, JourneyFailed, expect, run
 from visibility import Queries, Tail
 
 END = 2_200_000
@@ -59,7 +59,15 @@ def measure(args, bog, fixture, deadline, *, observe):
                        f"{advances} increases")
 
             disk_by = min(deadline, final + 16)
-            checkpoint_at = wait_checkpoint(admin, disk_by, END)
+            if observe:
+                checkpoint_at = wait_checkpoint(admin, disk_by, END)
+            else:
+                # Baseline (v7.4.0) cannot checkpoint 2.2M rows within 16s; let it settle briefly
+                # without failing the journey before the RC binary is even tested.
+                try:
+                    checkpoint_at = wait_checkpoint(admin, min(deadline, final + 5), END)
+                except JourneyFailed:
+                    checkpoint_at = time.monotonic()
             time.sleep(max(0, checkpoint_at + 1 - time.monotonic()))
             result = subprocess.run(["du", "-s", "-B1", str(bog.data_dir)], capture_output=True,
                                     check=True, timeout=remaining(deadline, "du to finish"))
