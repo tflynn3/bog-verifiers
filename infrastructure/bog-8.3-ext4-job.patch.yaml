@@ -8,12 +8,10 @@ spec:
         fsGroup: 65532
       volumes:
         - name: bog-workload
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: bog-83-ext4
       containers:
         - name: verify
-          env:
-            - name: SLIPWAY_PARAM_BOG83_WORKDIR
-              value: /bog-workload
           volumeMounts:
             - name: bog-workload
               mountPath: /bog-workload

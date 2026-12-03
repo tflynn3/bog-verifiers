@@ -356,6 +356,14 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
+            # The managed Job supplies /bog-workload while the verifier's own
+            # workspace can remain on the container root filesystem.
+            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount):
+                [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
+                                                 timeout=5, directory=self.dir, work=overlay)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(mount.iterdir()), [])
 
     def test_loghub_bundle_preserves_frozen_fixture_inputs(self):
         with tarfile.open(LOGHUB_BUNDLE) as bundle:

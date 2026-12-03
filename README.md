@@ -64,14 +64,18 @@ temporary directory in order. It creates a private directory on the first
 writable ext4 location. Both the runner and the frozen scripts check the
 filesystem type.
 
-For managed jobs, apply [the controller patch](infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch)
-to kslip v0.2.0 and deploy that controller. The patch selects the Kubernetes
-node with hostname `bog-linux-01` and adds a per-job, disk-backed
-`emptyDir` writable by UID 65532. It sets `SLIPWAY_PARAM_BOG83_WORKDIR` to
-that mount. The node must be part of the cluster and
-its kubelet volume directory must be backed by ext4. The [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml)
-provides the equivalent fields for a Job template before creation.
-Rebuilding the verifier image alone cannot add a volume to a Job.
+For managed jobs, register `bog-linux-01` as a Kubernetes worker. Prepare
+`/srv/bog-workload` on its benchmark disk, verify `findmnt -n -o FSTYPE
+--target /srv/bog-workload` reports `ext4`, and make the directory writable by
+UID/GID 65532. Apply the [local volume and claim](infrastructure/bog-8.3-ext4-storage.yaml)
+in the Job's namespace (the supplied manifest uses `kagent`).
+
+Deploy kslip v0.2.0 with [the controller patch](infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch).
+It schedules the affected Job on `bog-linux-01` and mounts the `bog-83-ext4`
+claim at `/bog-workload`. The runner creates and cleans up a private workspace
+for each journey on that mount. Make the pinned verifier image available to
+the worker's container runtime. For externally generated Jobs, apply the
+[Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 
 ## Default coverage
 

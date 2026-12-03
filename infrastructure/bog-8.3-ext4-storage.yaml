@@ -1,0 +1,36 @@
+# Prepare /srv/bog-workload on the ext4 benchmark disk before applying.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bog-83-ext4
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: kagent
+    name: bog-83-ext4
+  local:
+    path: /srv/bog-workload
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [bog-linux-01]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: kagent
+  name: bog-83-ext4
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bog-83-ext4
+  resources:
+    requests:
+      storage: 20Gi
