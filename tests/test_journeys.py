@@ -222,7 +222,7 @@ class JourneysTest(unittest.TestCase):
         tools = Path(self.tmp.name) / "tools"
         tools.mkdir()
         findmnt = tools / "findmnt"
-        findmnt.write_text("#!/bin/sh\nprintf 'overlay\\n'\n")
+        findmnt.write_text("#!/bin/sh\nprintf 'tmpfs\\n'\n")
         findmnt.chmod(0o755)
         with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
                         SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=self.tmp.name):
@@ -232,8 +232,8 @@ class JourneysTest(unittest.TestCase):
         for result in results:
             with self.subTest(journey=result["name"]):
                 self.assertEqual(result["status"], "infra_error", result)
-                self.assertIn("journey work directory must be on ext4", result["diagnostic"])
-                self.assertIn("is overlay", result["diagnostic"])
+                self.assertIn("journey work directory must be on ext4 or overlay", result["diagnostic"])
+                self.assertIn("is tmpfs", result["diagnostic"])
                 self.assertIn("SLIPWAY_PARAM_BOG83_WORKDIR", result["diagnostic"])
 
     def test_mixed_loghub_dispatch_uses_isolated_workspaces_on_workload_mount(self):
@@ -319,10 +319,10 @@ module['run'](journey, timeout=90, cleanup=False)
         with patch.dict(os.environ, PATH=path, WORKLOAD=str(mount),
                         SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=""):
             with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount.parent / "unmounted"), \
-                    patch.object(journeys.subprocess, "check_output", return_value="overlay\n"):
+                    patch.object(journeys.subprocess, "check_output", return_value="tmpfs\n"):
                 [result] = self.run_ids([journey_id], timeout=5)
                 self.assertEqual(result["status"], "infra_error", result)
-                self.assertIn("is overlay", result["diagnostic"])
+                self.assertIn("is tmpfs", result["diagnostic"])
                 self.assertIn("bog-83-ext4 claim", result["diagnostic"])
             with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount):
                 [result] = self.run_ids([journey_id], timeout=5)

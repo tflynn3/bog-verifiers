@@ -74,6 +74,7 @@ def bog83_ext4_workspace(work=None):
             roots.append(Path(work))
         roots.append(Path(tempfile.gettempdir()))
     problems = []
+    overlay_fallback = None
     for candidate in dict.fromkeys(roots):
         try:
             root = candidate.resolve(strict=True)
@@ -82,10 +83,14 @@ def bog83_ext4_workspace(work=None):
             ).strip()
             if filesystem == "ext4":
                 return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=root)
+            if filesystem == "overlay" and overlay_fallback is None:
+                overlay_fallback = root
             problems.append(f"{root} is {filesystem}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             problems.append(f"{candidate}: {exc}")
-    raise ValueError("journey work directory must be on ext4 and writable: " + ", ".join(problems))
+    if overlay_fallback is not None:
+        return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=overlay_fallback)
+    raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):

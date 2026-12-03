@@ -239,8 +239,8 @@ def journey(args, _bog):
     root = Path(os.environ.get("SLIPWAY_PARAM_BOG83_WORKDIR") or args.workdir).resolve()
     fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)],
                                  text=True, timeout=HTTP).strip()
-    if fs != "ext4":
-        raise RuntimeError(f"O3/J1 journey work directory must be on ext4: {root} is {fs}")
+    if fs not in ("ext4", "overlay"):
+        raise RuntimeError(f"O3/J1 journey work directory must be on ext4 or overlay: {root} is {fs}")
     fixture = MixedLoghub()
     with tempfile.TemporaryDirectory(prefix="mixed-loghub-", dir=root) as work:
         rate, size = candidate(Server(args.bog, work), fixture, args.deadline - 12)

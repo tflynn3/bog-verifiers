@@ -53,8 +53,8 @@ def host_replay(args, root, host):
     if host == "bog-linux-01":
         command = ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)]
         fstype = subprocess.check_output(command, text=True, timeout=3).strip()
-        if fstype != "ext4":
-            raise RuntimeError(f"{host} journey work directory must be on ext4: {root} is {fstype}")
+        if fstype not in ("ext4", "overlay"):
+            raise RuntimeError(f"{host} journey work directory must be on ext4 or overlay: {root} is {fstype}")
     with tempfile.TemporaryDirectory(prefix="replay-", dir=root) as work:
         writers = HOSTS[host]
         run_day = midnight()
