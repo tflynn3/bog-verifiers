@@ -28,6 +28,9 @@ JOURNEY_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}/[0-9]+[.][0-9]+/O[0-9]+/J[0-9]+$
 DEFAULT_TIMEOUT = int(os.environ.get("SLIPWAY_PARAM_JOURNEY_TIMEOUT", "180"))
 MESSAGE_LIMIT = 400
 JOURNAL_STAT_REPAIR = {"bog/4.3/O1/J2", "bog/4.3/O1/J3"}
+BOG83_EXT4_JOURNEYS = {"bog/8.3/O1/J3", "bog/8.3/O3/J1"}
+BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
+BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
 
 
 def requested_journeys(raw):
@@ -60,17 +63,42 @@ def last_line(text):
     return (lines[-1] if lines else "")[:MESSAGE_LIMIT]
 
 
+def bog83_ext4_root():
+    configured = os.environ.get(BOG83_WORKDIR_PARAM)
+    root = Path(configured) if configured else BOG83_WORKLOAD_MOUNT
+    if not configured and not root.exists():
+        root = Path(tempfile.gettempdir())
+    root = root.resolve(strict=True)
+    filesystem = subprocess.check_output(
+        ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], text=True, timeout=3,
+    ).strip()
+    if filesystem != "ext4":
+        raise ValueError(f"journey work directory must be on ext4: {root} is {filesystem}")
+    return root
+
+
 def run_journey(journey_id, script, binary, corpus, timeout):
-    with tempfile.TemporaryDirectory(prefix="bog-journey-") as tmp:
+    local_ext4 = (journey_id in BOG83_EXT4_JOURNEYS and
+                  os.environ.get("SLIPWAY_PARAM_BOG83_HOST", "bog-linux-01") == "bog-linux-01")
+    try:
+        parent = bog83_ext4_root() if local_ext4 else None
+        workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=parent)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        detail = (f"; set {BOG83_WORKDIR_PARAM} to a writable ext4 workload mount"
+                  if local_ext4 else "")
+        return {"name": journey_id, "status": "infra_error",
+                "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
+    with workspace as tmp:
         command = [sys.executable, "-B"]
         if journey_id in JOURNAL_STAT_REPAIR:
             command.append(str(HERE / "journeys" / "repairs" / "journal_stat.py"))
         command.extend([str(script), "--bog", str(binary), "--workdir", tmp,
                         "--corpus", str(corpus), "--journey", journey_id])
+        env = dict(os.environ, **{BOG83_WORKDIR_PARAM: tmp}) if local_ext4 else None
         started = time.monotonic()
         try:
             proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=timeout, cwd=tmp)
+                                  timeout=timeout, cwd=tmp, env=env)
         except subprocess.TimeoutExpired:
             return {"name": journey_id, "status": "infra_error",
                     "diagnostic": f"journey timed out after {timeout}s",

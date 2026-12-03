@@ -215,7 +215,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("GET /ready to return 200", result["diagnostic"])
                     self.assertIn("process exit 42 (6.2 smoke baseline launched)", result["diagnostic"])
 
-    def test_mixed_loghub_journeys_execute_from_registry(self):
+    def test_mixed_loghub_journeys_reject_non_ext4_workspaces_as_infrastructure(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         ids = ["bog/8.3/O1/J3", "bog/8.3/O3/J1"]
@@ -234,6 +234,49 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn("journey work directory must be on ext4", result["diagnostic"])
                 self.assertIn("is overlay", result["diagnostic"])
+                self.assertIn("SLIPWAY_PARAM_BOG83_WORKDIR", result["diagnostic"])
+
+    def test_mixed_loghub_dispatch_uses_isolated_workspaces_on_workload_mount(self):
+        ids = ["bog/8.3/O1/J3", "bog/8.3/O3/J1"]
+        mount = Path(self.tmp.name).resolve() / "bog-workload"
+        mount.mkdir()
+        tools = mount.parent / "tools"
+        tools.mkdir()
+        findmnt = tools / "findmnt"
+        findmnt.write_text('#!/bin/sh\n'
+                           'case "$5" in\n'
+                           '  "$WORKLOAD"|"$WORKLOAD"/*) echo ext4 ;;\n'
+                           '  *) echo overlay ;;\n'
+                           'esac\n')
+        findmnt.chmod(0o755)
+        probe = self.dir / "workspace_probe.py"
+        probe.write_text(
+            "import argparse, os\n"
+            "from pathlib import Path\n"
+            "parser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--workdir', type=Path, required=True)\n"
+            "args, _ = parser.parse_known_args()\n"
+            "assert args.workdir == Path.cwd()\n"
+            "assert args.workdir == Path(os.environ['SLIPWAY_PARAM_BOG83_WORKDIR'])\n"
+            "assert args.workdir.parent == Path(os.environ['WORKLOAD'])\n"
+            "(args.workdir / 'journey-started').touch(exist_ok=False)\n"
+            "print('expected ready; observed candidate exit 42')\n"
+            "raise SystemExit(1)\n"
+        )
+        self.registry.update(dict.fromkeys(ids, probe.name))
+
+        for configured in ("", str(mount)):
+            with self.subTest(configured=bool(configured)), \
+                    patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount if not configured else mount.parent), \
+                    patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", WORKLOAD=str(mount),
+                               SLIPWAY_PARAM_BOG83_HOST="bog-linux-01",
+                               SLIPWAY_PARAM_BOG83_WORKDIR=configured):
+                results = self.run_ids(ids)
+                self.assertEqual([result["name"] for result in results], ids)
+                for result in results:
+                    self.assertEqual(result["status"], "rejected", result)
+                    self.assertEqual(result["diagnostic"], "expected ready; observed candidate exit 42")
+                self.assertEqual(list(mount.iterdir()), [])
 
     def test_mixed_loghub_repair_checks_checksum_before_launching_candidate(self):
         directory = ROOT / "journeys"

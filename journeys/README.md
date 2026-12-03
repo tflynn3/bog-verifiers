@@ -63,8 +63,14 @@ python3 -B journeys/8.0/cloud_50gb.py --bog /path/to/rc/bog --workdir /path/on/e
 The `bog-blackbox` target and the default Slipway image both package the
 read-only mixed Loghub fixture and its SHA-256 file under `/fixtures`.
 The build fetches the four pinned archives from Zenodo record 8196385.
-Use an ext4 workload mount via `SLIPWAY_PARAM_BOG83_WORKDIR` on bog-linux-01
-for both O1/J3 and O3/J1.
+Run O1/J3 and O3/J1 on bog-linux-01 with a workload directory on ext4.
+For a Slipway pod with an overlay root, provision an ext4-backed volume on
+that host and mount it at `/bog-workload`, writable by UID 65532. A different
+mount path can be supplied with `SLIPWAY_PARAM_BOG83_WORKDIR`. On native
+Linux the runner can also use the system temporary directory if it is on
+ext4. The runner gives each journey a private directory on the selected
+filesystem and reports a missing, unwritable, or non-ext4 work directory
+as an infrastructure error.
 
 Run `bog/8.3/O1/J3` on bog-linux-01 with `SLIPWAY_PARAM_BOG83_HOST=bog-linux-01`
 and `SLIPWAY_PARAM_BOG83_WORKDIR` pointing to the ext4 workload mount. Run the
