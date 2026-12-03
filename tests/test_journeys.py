@@ -215,6 +215,55 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("GET /ready to return 200", result["diagnostic"])
                     self.assertIn("process exit 42 (6.2 smoke baseline launched)", result["diagnostic"])
 
+    def test_mixed_loghub_repair_executes_from_registry(self):
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+        journey_id = "bog/8.3/O3/J1"
+        tools = Path(self.tmp.name) / "tools"
+        tools.mkdir()
+        findmnt = tools / "findmnt"
+        findmnt.write_text("#!/bin/sh\nprintf 'overlay\\n'\n")
+        findmnt.chmod(0o755)
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+            results = journeys.run_journeys([journey_id], registry, self.binary,
+                                           timeout=5, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2, diagnostic)
+        self.assertIn("journey work directory must be on ext4", diagnostic)
+        self.assertIn("is overlay", diagnostic)
+
+    def test_mixed_loghub_repair_checks_checksum_before_launching_candidate(self):
+        directory = ROOT / "journeys"
+        script_path = directory / journeys.load_registry(directory)["bog/8.3/O3/J1"]
+        with patch.object(sys, "path", sys.path.copy()):
+            module = runpy.run_path(str(script_path))
+        scope = module["journey"].__globals__
+        batch_scope = module["batches"].__globals__
+        source = Path(self.tmp.name) / "mixed-loghub.ndjson"
+        payload = b'{"ts":"2026-01-01T00:00:00.000000Z","line":"witness0"}\n'
+        source.write_bytes(payload)
+        checksum = source.with_suffix(".ndjson.sha256")
+        checksum.write_text(f"{'0' * 64}  {source.name}\n")
+        self.binary.write_text("#!/bin/sh\necho 'mixed visibility candidate launched' >&2\nexit 42\n")
+        self.binary.chmod(0o755)
+        args = types.SimpleNamespace(bog=self.binary, workdir=self.tmp.name, deadline=float("inf"))
+        real_check_output = subprocess.check_output
+
+        def check_output(command, **kwargs):
+            if command[0] == "findmnt":
+                return "ext4\n"
+            return real_check_output(command, **kwargs)
+
+        with patch.dict(scope, FIXTURE=source, BATCH=1, ROWS=1), \
+                patch.dict(batch_scope, BATCH=1, ROWS=1), \
+                patch.object(subprocess, "check_output", side_effect=check_output):
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                module["journey"](args, None)
+            checksum.write_text(f"{hashlib.sha256(payload).hexdigest()}  {source.name}\n")
+            with self.assertRaisesRegex(scope["running"].__wrapped__.__globals__["JourneyFailed"],
+                                        "process exit 42 .*mixed visibility candidate launched"):
+                module["journey"](args, None)
+
     def test_loghub_bundle_preserves_frozen_fixture_inputs(self):
         with tarfile.open(LOGHUB_BUNDLE) as bundle:
             for name, rows in (("SSH.log", 50_000), ("Apache.log", 50_000),

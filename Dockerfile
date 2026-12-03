@@ -157,7 +157,14 @@ COPY journeys/8.1/fixture.py /fixture/journeys/8.1/fixture.py
 COPY infrastructure/build_bog_8_1.py /fixture/infrastructure/build_bog_8_1.py
 RUN python3 -B /fixture/infrastructure/build_bog_8_1.py /archives /usr/local/bin/zstd
 
-FROM toolchain AS verifier
+FROM toolchain AS bog-83-loghub
+COPY infrastructure/build_bog_8_3.py infrastructure/build_loghub_6_0.py /fixture-builder/
+COPY journeys/8.3/build_mixed_loghub.py journeys/8.3/fixture.py /fixture-builder/
+RUN mkdir /loghub-inputs /fixtures \
+    && python3 -B /fixture-builder/build_bog_8_3.py /loghub-inputs \
+    && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson
+
+FROM toolchain AS bog-blackbox
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation ripgrep sqlite3 systemd systemd-journal-remote zstd \
@@ -203,6 +210,7 @@ COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
 COPY --from=bog-81-fixtures /archives/ /verifier/corpus/
 COPY probes/ /verifier/probes/
+COPY --from=bog-83-loghub /fixtures/ /fixtures/
 RUN python3 -B /verifier/journeys/7.1/fixture.py > /verifier/corpus/bog-7.1-history.ndjson
 RUN python3 -B /verifier/journeys/7.2/dataset.py /verifier/corpus \
     && zstd -q -T1 -3 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level3.zst \
@@ -234,15 +242,7 @@ USER 65532:65532
 ENV HOME=/tmp GOCACHE=/verifier/gocache GOMODCACHE=/tmp/gomodcache
 # Run the frozen preflight against the final corpus before this image can be pinned.
 RUN python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "/verifier/journeys/8.1"); from o1_j1 import comparators; comparators(Path("/verifier/7.3-bin/zstd"), Path("/verifier/corpus"))'
+RUN cd /fixtures && sha256sum -c mixed-loghub.ndjson.sha256
 ENTRYPOINT ["/verifier/verify.sh"]
 
-FROM toolchain AS bog-83-loghub
-COPY --from=bog83_loghub / /loghub-inputs/
-COPY journeys/8.3/build_mixed_loghub.py journeys/8.3/fixture.py /fixture-builder/
-RUN mkdir /fixtures \
-    && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson
-
-FROM verifier AS bog-blackbox
-COPY --from=bog-83-loghub /fixtures/ /fixtures/
-
-FROM verifier AS slipway
+FROM bog-blackbox AS slipway
