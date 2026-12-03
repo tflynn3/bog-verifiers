@@ -79,6 +79,12 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 814789a1d1513ef059edf9dfbd12417124a1ed8c \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.0.0 ./cmd/bog
 
+FROM toolchain AS bog-v81
+RUN git clone -q --depth 1 --branch v8.1.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 7974e6b6ae45b32f1bd79d62dc0803056ccbe7c2 \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.1.0 ./cmd/bog
+
 FROM toolchain AS sqlite-75
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -177,6 +183,7 @@ COPY --from=bog-v72 /bog-v7.2.0 /verifier/bog-v7.2.0
 COPY --from=bog-75-baseline /bog-7.5-baseline /verifier/bog-7.5-baseline
 COPY --from=bog-v75 /bog-v7.5.0 /verifier/bog-v7.5.0
 COPY --from=bog-v80 /bog-v8.0.0 /verifier/bog-v8.0.0
+COPY --from=bog-v81 /bog-v8.1.0 /verifier/bog-v8.1.0
 COPY --from=sqlite-75 /sqlite3-7.5 /verifier/sqlite3-7.5
 COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
@@ -195,12 +202,13 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
     && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
     && test -x /verifier/bog-7.5-baseline && test -x /verifier/bog-v7.5.0 \
-    && test -x /verifier/bog-v8.0.0 \
+    && test -x /verifier/bog-v8.0.0 && test -x /verifier/bog-v8.1.0 \
     && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
     && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
     && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
     && command -v victoria-logs-1.55.0 && command -v rg \
     && test "$(sqlite3 -batch -bail :memory: 'CREATE VIRTUAL TABLE probe USING fts5(line); SELECT sqlite_version();')" = 3.40.1 \
+    && python3 -c 'import sqlite3; assert sqlite3.sqlite_version == "3.40.1"; sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE probe USING fts5(line)")' \
     && test -r /verifier/corpus/bog-blackbox/fixture.json.gz \
     && test -r /verifier/corpus/loghub-6.0.ndjson \
     && test -r /verifier/corpus/loghub-6.1-level19.zst && test -r /verifier/corpus/loghub-6.1-level3.zst \
