@@ -278,37 +278,53 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(result["diagnostic"], "expected ready; observed candidate exit 42")
                 self.assertEqual(list(mount.iterdir()), [])
 
-    def test_mixed_loghub_repair_checks_checksum_before_launching_candidate(self):
+    def test_frozen_mixed_visibility_dispatch_checks_checksum_and_launches_candidate(self):
         directory = ROOT / "journeys"
-        script_path = directory / journeys.load_registry(directory)["bog/8.3/O3/J1"]
-        with patch.object(sys, "path", sys.path.copy()):
-            module = runpy.run_path(str(script_path))
-        scope = module["journey"].__globals__
-        batch_scope = module["batches"].__globals__
+        journey_id = "bog/8.3/O3/J1"
+        script_path = directory / journeys.load_registry(directory)[journey_id]
+        self.assertEqual(script_path, directory / "8.3" / "o3_j1.py")
+        mount = Path(self.tmp.name).resolve() / "bog-workload"
+        mount.mkdir()
+        path = os.environ["PATH"]
+        if not (shutil.which("findmnt") and subprocess.check_output(
+                ["findmnt", "-n", "-o", "FSTYPE", "--target", str(mount)], text=True).strip() == "ext4"):
+            findmnt = mount.parent / "findmnt"
+            findmnt.write_text('#!/bin/sh\n'
+                               'case "$5" in "$WORKLOAD"|"$WORKLOAD"/*) echo ext4 ;; *) echo overlay ;; esac\n')
+            findmnt.chmod(0o755)
+            path = f"{mount.parent}:{path}"
         source = Path(self.tmp.name) / "mixed-loghub.ndjson"
         payload = b'{"ts":"2026-01-01T00:00:00.000000Z","line":"witness0"}\n'
         source.write_bytes(payload)
         checksum = source.with_suffix(".ndjson.sha256")
         checksum.write_text(f"{'0' * 64}  {source.name}\n")
-        self.binary.write_text("#!/bin/sh\necho 'mixed visibility candidate launched' >&2\nexit 42\n")
+        self.binary.write_text('#!/bin/sh\n'
+                               'case "$2" in "$WORKLOAD"/*) echo "mixed visibility candidate launched" >&2; exit 42 ;;\n'
+                               '*) exit 43 ;; esac\n')
         self.binary.chmod(0o755)
-        args = types.SimpleNamespace(bog=self.binary, workdir=self.tmp.name, deadline=float("inf"))
-        real_check_output = subprocess.check_output
-
-        def check_output(command, **kwargs):
-            if command[0] == "findmnt":
-                return "ext4\n"
-            return real_check_output(command, **kwargs)
-
-        with patch.dict(scope, FIXTURE=source, BATCH=1, ROWS=1), \
-                patch.dict(batch_scope, BATCH=1, ROWS=1), \
-                patch.object(subprocess, "check_output", side_effect=check_output):
-            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
-                module["journey"](args, None)
+        # Use one fixture row in the child process so the smoke stops at startup.
+        probe = self.dir / "mixed_visibility_smoke.py"
+        probe.write_text(f"""\
+import runpy
+from pathlib import Path
+module = runpy.run_path({str(script_path)!r})
+journey = module['journey']
+journey.__globals__.update(FIXTURE=Path({str(source)!r}), BATCH=1, ROWS=1)
+module['batches'].__globals__.update(BATCH=1, ROWS=1)
+module['run'](journey, timeout=90, cleanup=False)
+""")
+        self.registry[journey_id] = probe.name
+        with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount), \
+                patch.dict(os.environ, PATH=path, WORKLOAD=str(mount),
+                           SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=""):
+            [result] = self.run_ids([journey_id], timeout=5)
+            self.assertEqual(result["status"], "infra_error", result)
+            self.assertIn("SHA-256 mismatch", result["diagnostic"])
             checksum.write_text(f"{hashlib.sha256(payload).hexdigest()}  {source.name}\n")
-            with self.assertRaisesRegex(scope["running"].__wrapped__.__globals__["JourneyFailed"],
-                                        "process exit 42 .*mixed visibility candidate launched"):
-                module["journey"](args, None)
+            [result] = self.run_ids([journey_id], timeout=5)
+            self.assertEqual(result["status"], "rejected", result)
+            self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+            self.assertEqual(list(mount.iterdir()), [])
 
     def test_loghub_bundle_preserves_frozen_fixture_inputs(self):
         with tarfile.open(LOGHUB_BUNDLE) as bundle:

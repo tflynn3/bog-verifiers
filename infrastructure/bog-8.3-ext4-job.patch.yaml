@@ -1,0 +1,16 @@
+# Strategic merge patch for Slipway Jobs running the bog-linux-01 8.3 workloads.
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: bog-linux-01
+      securityContext:
+        fsGroup: 65532
+      volumes:
+        - name: bog-workload
+          emptyDir: {}
+      containers:
+        - name: verify
+          volumeMounts:
+            - name: bog-workload
+              mountPath: /bog-workload
