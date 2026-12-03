@@ -70,17 +70,33 @@ For managed jobs, register `bog-linux-01` as a Kubernetes worker. Prepare
 UID/GID 65532. Apply the [local volume and claim](infrastructure/bog-8.3-ext4-storage.yaml)
 in the Job's namespace (the supplied manifest uses `kagent`).
 
-Deploy kslip v0.2.0 with [the controller patch](infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch).
-It schedules the affected Job on `bog-linux-01` and mounts the `bog-83-ext4`
-claim at `/bog-workload`. The Job also sets the verifier's workspace parameter
-to that mount. The runner creates and cleans up a private directory there for
-each journey. Make the pinned verifier image available to the worker's container
-runtime.
+Build and publish the [patched controller image](infrastructure/kslip-bog-8.3.Dockerfile)
+from the verifier repository root, using a registry accessible to the controller
+node. Set `CONTROLLER_IMAGE` to the published digest before updating the deployment.
 
-An image rebuild updates the Verifier registration. The kslip controller
-deployment supplies the Job's volume and scheduling configuration. Before
-retrying, check that the benchmark node is Ready, the claim is Bound, and the
-generated Job template contains the node selector and workload mount. For
+```sh
+docker buildx build --file infrastructure/kslip-bog-8.3.Dockerfile --push --tag "$CONTROLLER_TAG" .
+kubectl -n kslip-system set image deployment/kslip-controller controller="$CONTROLLER_IMAGE"
+kubectl -n kslip-system rollout status deployment/kslip-controller
+```
+
+The controller schedules new affected Jobs on `bog-linux-01`, mounts the
+`bog-83-ext4` claim at `/bog-workload`, and sets the workspace parameter to
+that mount. The runner creates and cleans up a private directory there for
+each journey. The current controller node is arm64 and `bog-linux-01` is
+amd64. Publish the default verifier image for both architectures and register
+its registry digest in `Verifier/bog-blackbox` before starting a new journey
+check. The default image accepts kslip Job inputs directly.
+
+```sh
+docker buildx build --platform linux/arm64,linux/amd64 --push --tag "$VERIFIER_TAG" .
+kubectl -n kagent patch verifier bog-blackbox --type=merge -p "{\"spec\":{\"image\":\"$VERIFIER_IMAGE\"}}"
+```
+
+Set `VERIFIER_IMAGE` to the published manifest digest. Use the same publication
+path for later verifier rebuilds so they remain available to both nodes. Before
+retrying, check that the benchmark node is Ready and the claim is Bound. Check
+a newly generated Job template for the node selector and workload mount. For
 externally generated Jobs, apply the
 [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 

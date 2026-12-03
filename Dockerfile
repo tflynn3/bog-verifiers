@@ -249,3 +249,5 @@ RUN cd /fixtures && sha256sum -c mixed-loghub.ndjson.sha256
 ENTRYPOINT ["/verifier/verify.sh"]
 
 FROM bog-blackbox AS slipway
+COPY infrastructure/kslip-entrypoint.py /verifier/kslip-entrypoint.py
+ENTRYPOINT ["python3", "-B", "/verifier/kslip-entrypoint.py"]

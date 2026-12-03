@@ -18,7 +18,7 @@
 +	if host := params["bog83_host"]; host != "" && host != "bog-linux-01" {
 +		return
 +	}
-+	if params["bog83_workdir"] != "" {
++	if workdir := params["bog83_workdir"]; workdir != "" && workdir != "/bog-workload" {
 +		return
 +	}
 +	for id := range strings.SplitSeq(params["journeys"], ",") {
@@ -53,7 +53,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog83_workspace_test.go
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +package workflow
 +
 +import (
@@ -71,6 +71,7 @@
 +		mounted                               bool
 +	}{
 +		{"visibility", "bog-blackbox", "bog/8.3/O3/J1", "", "", true},
++		{"explicit managed mount", "bog-blackbox", "bog/8.3/O3/J1", "", "/bog-workload", true},
 +		{"replay", "bog-blackbox", "bog/8.3/O1/J1, bog/8.3/O1/J3", "bog-linux-01", "", true},
 +		{"crash only", "bog-blackbox", "bog/8.3/O2/J1", "", "", false},
 +		{"other verifier", "another-verifier", "bog/8.3/O3/J1", "", "", false},

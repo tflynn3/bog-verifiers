@@ -63,6 +63,20 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(ids, ["bog/0.1/O1/J1", "bog/O1/J1"])
         self.assertEqual(bad, ["bog/O1/J1"])
 
+    def test_kslip_entrypoint_forwards_the_managed_journey_inputs(self):
+        entrypoint = ROOT / "infrastructure" / "kslip-entrypoint.py"
+        with patch.dict(os.environ, {"KSLIP_PARAM_MODE": "journeys",
+                                     "KSLIP_PARAM_JOURNEYS": "bog/8.3/O3/J1",
+                                     "KSLIP_PARAM_BOG83_WORKDIR": "/bog-workload"}, clear=True), \
+                patch.object(os, "execve") as execve:
+            runpy.run_path(str(entrypoint), run_name="__main__")
+        executable, argv, env = execve.call_args.args
+        self.assertEqual(Path(executable), entrypoint.with_name("verify.sh"))
+        self.assertEqual(argv[0], executable)
+        self.assertEqual(env["SLIPWAY_PARAM_MODE"], "journeys")
+        self.assertEqual(env["SLIPWAY_PARAM_JOURNEYS"], "bog/8.3/O3/J1")
+        self.assertEqual(env["SLIPWAY_PARAM_BOG83_WORKDIR"], "/bog-workload")
+
     def test_pass_fail_and_harness_errors_are_distinguished(self):
         results = {r["name"]: r for r in self.run_ids(
             ["bog/0.1/O1/J1", "bog/0.1/O1/J2", "bog/0.1/O2/J1", "bog/0.1/O2/J2", "bog/0.1/O3/J1", "bog/0.1/O9/J1"],
@@ -357,8 +371,16 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
-            # The managed Job supplies /bog-workload while the verifier's own
-            # workspace can remain on the container root filesystem.
+            # An explicit Job binding must fail if the mounted path is unusable,
+            # even when the verifier's scratch space happens to be on ext4.
+            missing_mount = mount.parent / "missing-claim"
+            with patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=str(missing_mount)):
+                [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
+                                                 timeout=5, directory=self.dir, work=mount)
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn(str(missing_mount), result["diagnostic"])
+
+            # Exercise the explicit workspace parameter from the managed Job.
             with patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=str(mount),
                             SLIPWAY_PARAM_BOG83_HOST=""):
                 [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
