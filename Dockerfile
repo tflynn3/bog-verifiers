@@ -158,11 +158,14 @@ COPY infrastructure/build_bog_8_1.py /fixture/infrastructure/build_bog_8_1.py
 RUN python3 -B /fixture/infrastructure/build_bog_8_1.py /archives /usr/local/bin/zstd
 
 FROM toolchain AS bog-83-loghub
-COPY infrastructure/build_bog_8_3.py infrastructure/build_loghub_6_0.py /fixture-builder/
+# These prefixes were extracted by build_bog_8_3.py after verifying the upstream archives.
+COPY infrastructure/loghub-8.3-prefixes.tar.gz /fixture-builder/
 COPY journeys/8.3/build_mixed_loghub.py journeys/8.3/fixture.py /fixture-builder/
 RUN mkdir /loghub-inputs /fixtures \
-    && python3 -B /fixture-builder/build_bog_8_3.py /loghub-inputs \
-    && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson
+    && printf '%s  %s\n' 4e9ad5e7afc351aa1eb292104bee0bdf06a299ede050d8cb0d8ac1c602a2f323 /fixture-builder/loghub-8.3-prefixes.tar.gz | sha256sum -c - \
+    && tar -xzf /fixture-builder/loghub-8.3-prefixes.tar.gz -C /loghub-inputs \
+    && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson \
+    && printf '%s  %s\n' 11897126c0fe855fcb7de239bfefc96945e304ed41a809daa05a2db8300de32e /fixtures/mixed-loghub.ndjson | sha256sum -c -
 
 FROM toolchain AS bog-blackbox
 LABEL org.opencontainers.image.title="bog-verifiers"
