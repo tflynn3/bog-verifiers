@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import journeys
 import verify
-from infrastructure import build_loghub_6_0
+from infrastructure import build_bog_8_1, build_loghub_6_0
 
 LOGHUB_BUNDLE = ROOT / "infrastructure" / "loghub-fixtures.tar.gz"
 
@@ -225,6 +225,50 @@ class JourneysTest(unittest.TestCase):
                  bundle.extractfile("loghub-6.1.log") as mixed:
                 manifest = json.load(sources)
                 self.assertEqual(manifest["raw_sha256"], hashlib.sha256(mixed.read()).hexdigest())
+
+    def test_bog_8_1_fixture_restores_only_the_missing_marker_space(self):
+        odd = "systemd: elapsed=1ms odd=Å\t0X00ff \n".encode()
+        ordinary = b"systemd: elapsed=1ms \n"
+        already_correct = odd[:-1] + b" \n"
+        self.assertEqual(list(build_bog_8_1.corrected_lines([ordinary, odd, already_correct])),
+                         [ordinary, already_correct, already_correct])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("zstd"),
+                         "the frozen journey requires Linux and zstd")
+    def test_bog_8_1_disk_journey_executes_after_fixture_preflight(self):
+        package = Path(self.tmp.name) / "verifier"
+        directory = package / "journeys"
+        shutil.copytree(ROOT / "journeys", directory)
+        corpus = package / "corpus"
+        compressor = package / "compress-for-smoke"
+        # Keep the exact input and confirm the requested production flags. Compress
+        # quickly for this startup smoke, which never reaches disk-budget checks.
+        compressor.write_text('#!/bin/sh\n[ "$1 $2 $3" = "-q -19 -T1" ] || exit 2\n'
+                              'shift 3\nexec zstd -q -1 -T1 "$@"\n')
+        compressor.chmod(0o755)
+        subprocess.run([sys.executable, "-B", build_bog_8_1.__file__, str(corpus), str(compressor)],
+                       check=True, timeout=30)
+
+        tools = package / "7.3-bin"
+        tools.mkdir()
+        (tools / "zstd").symlink_to(shutil.which("zstd"))
+        self.binary.write_text("#!/bin/sh\necho '8.1 smoke candidate launched' >&2\nexit 42\n")
+        self.binary.chmod(0o755)
+        journey_id = "bog/8.1/O1/J1"
+        registry = journeys.load_registry(directory)
+        results = journeys.run_journeys([journey_id], registry, self.binary, corpus, timeout=10, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 1, diagnostic)
+        self.assertIn("GET /ready to return 200", diagnostic)
+        self.assertIn("process exit 42 (8.1 smoke candidate launched)", diagnostic)
+
+        first = corpus / "bog-8.1-2002000.zst"
+        first.unlink()
+        first.hardlink_to(corpus / "bog-8.1-2004000.zst")
+        results = journeys.run_journeys([journey_id], registry, self.binary, corpus, timeout=10, directory=directory)
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2, diagnostic)
+        self.assertIn("2002000-row fixture expected 210046785 raw bytes; observed 210256268", diagnostic)
 
     def test_loghub_content_endpoint_and_fallback_verify_archive_bytes(self):
         archive = Path(self.tmp.name) / "SSH.tar.gz"

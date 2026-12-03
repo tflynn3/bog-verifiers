@@ -137,8 +137,9 @@ RUN mkdir /loghub \
 
 FROM toolchain AS bog-81-fixtures
 COPY --from=raw-search-tools /tools/zstd /usr/local/bin/zstd
-COPY journeys/8.1/fixture.py /fixture.py
-RUN python3 -B /fixture.py /archives /usr/local/bin/zstd
+COPY journeys/8.1/fixture.py /fixture/journeys/8.1/fixture.py
+COPY infrastructure/build_bog_8_1.py /fixture/infrastructure/build_bog_8_1.py
+RUN python3 -B /fixture/infrastructure/build_bog_8_1.py /archives /usr/local/bin/zstd
 
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
