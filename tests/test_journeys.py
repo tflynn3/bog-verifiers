@@ -262,13 +262,25 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("GET /ready to return 200", diagnostic)
         self.assertIn("process exit 42 (8.1 smoke candidate launched)", diagnostic)
 
+        # Reproduce the old image's archive by restoring the frozen generator's
+        # original marker bytes in the first prefix.
         first = corpus / "bog-8.1-2002000.zst"
+        raw = package / "old-prefix.log"
+        corrected_suffix = build_bog_8_1.ODD_SUFFIX[:-1] + b" \n"
+        with subprocess.Popen([str(tools / "zstd"), "-dc", str(first)], stdout=subprocess.PIPE) as decoder:
+            with raw.open("wb") as output:
+                for line in decoder.stdout:
+                    if line.endswith(corrected_suffix):
+                        line = line[:-2] + b"\n"
+                    output.write(line)
+            self.assertEqual(decoder.wait(timeout=5), 0)
         first.unlink()
-        first.hardlink_to(corpus / "bog-8.1-2004000.zst")
+        subprocess.run([str(tools / "zstd"), "-q", "-1", "-T1", str(raw), "-o", str(first)],
+                       check=True, timeout=5)
         results = journeys.run_journeys([journey_id], registry, self.binary, corpus, timeout=10, directory=directory)
         code, diagnostic = journeys.summarize(results)
         self.assertEqual(code, 2, diagnostic)
-        self.assertIn("2002000-row fixture expected 210046785 raw bytes; observed 210256268", diagnostic)
+        self.assertIn("2002000-row fixture expected 210046785 raw bytes; observed 210046534", diagnostic)
 
     def test_loghub_content_endpoint_and_fallback_verify_archive_bytes(self):
         archive = Path(self.tmp.name) / "SSH.tar.gz"

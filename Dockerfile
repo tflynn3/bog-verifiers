@@ -211,4 +211,6 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && go version | grep -Eq '^go version go1[.]27([.]| )'
 USER 65532:65532
 ENV HOME=/tmp GOCACHE=/verifier/gocache GOMODCACHE=/tmp/gomodcache
+# Run the frozen preflight against the final corpus before this image can be pinned.
+RUN python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "/verifier/journeys/8.1"); from o1_j1 import comparators; comparators(Path("/verifier/7.3-bin/zstd"), Path("/verifier/corpus"))'
 ENTRYPOINT ["/verifier/verify.sh"]
