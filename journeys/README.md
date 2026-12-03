@@ -59,3 +59,14 @@ Use the same release candidate and a fresh work directory on that SSD.
 ```sh
 python3 -B journeys/8.0/cloud_50gb.py --bog /path/to/rc/bog --workdir /path/on/ext4/work
 ```
+
+Bog 8.3 O1/J3 uses the same `bog-blackbox` image on both acceptance hosts. Build
+that Dockerfile target with the `bog83_loghub` build context pointing to the
+four archives named in `8.3/build_mixed_loghub.py`. The target packages the
+fixture and its SHA-256 file at `/fixtures` with read-only permissions.
+
+Run `bog/8.3/O1/J3` on bog-linux-01 with `SLIPWAY_PARAM_BOG83_HOST=bog-linux-01`
+and `SLIPWAY_PARAM_BOG83_WORKDIR` pointing to the ext4 workload mount. Run the
+same ID and image on the GCP us-central1 n2-standard-8 with
+`SLIPWAY_PARAM_BOG83_HOST=gcp-us-central1` and `SLIPWAY_PARAM_BOG83_WORKDIR`
+pointing to its 375 GB Local SSD mount. Acceptance requires both host runs.

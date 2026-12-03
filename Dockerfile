@@ -85,6 +85,16 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 7974e6b6ae45b32f1bd79d62dc0803056ccbe7c2 \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.1.0 ./cmd/bog
 
+FROM toolchain AS bog-v82
+RUN git clone -q --depth 1 --branch v8.2.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = aec6c294dcf4f4ade473842e3984bd848f25a26d \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.2.0 ./cmd/bog
+
+FROM toolchain AS bog-83-tail
+COPY journeys/8.3/tail_probe.go /tail_probe.go
+RUN go build -trimpath -o /bog-83-tail /tail_probe.go
+
 FROM toolchain AS sqlite-75
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -147,7 +157,7 @@ COPY journeys/8.1/fixture.py /fixture/journeys/8.1/fixture.py
 COPY infrastructure/build_bog_8_1.py /fixture/infrastructure/build_bog_8_1.py
 RUN python3 -B /fixture/infrastructure/build_bog_8_1.py /archives /usr/local/bin/zstd
 
-FROM toolchain
+FROM toolchain AS verifier
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation ripgrep sqlite3 systemd systemd-journal-remote zstd \
@@ -184,6 +194,8 @@ COPY --from=bog-75-baseline /bog-7.5-baseline /verifier/bog-7.5-baseline
 COPY --from=bog-v75 /bog-v7.5.0 /verifier/bog-v7.5.0
 COPY --from=bog-v80 /bog-v8.0.0 /verifier/bog-v8.0.0
 COPY --from=bog-v81 /bog-v8.1.0 /verifier/bog-v8.1.0
+COPY --from=bog-v82 /bog-v8.2.0 /verifier/bog-v8.2.0
+COPY --from=bog-83-tail /bog-83-tail /verifier/bog-83-tail
 COPY --from=sqlite-75 /sqlite3-7.5 /verifier/sqlite3-7.5
 COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
@@ -203,7 +215,8 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
     && test -x /verifier/bog-7.5-baseline && test -x /verifier/bog-v7.5.0 \
     && test -x /verifier/bog-v8.0.0 && test -x /verifier/bog-v8.1.0 \
-    && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
+    && test -x /verifier/bog-v8.2.0 && test -x /verifier/bog-83-tail \
+    && test -x /verifier/sqlite3-7.5 && command -v stdbuf && command -v findmnt \
     && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
     && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
     && command -v victoria-logs-1.55.0 && command -v rg \
@@ -222,3 +235,14 @@ ENV HOME=/tmp GOCACHE=/verifier/gocache GOMODCACHE=/tmp/gomodcache
 # Run the frozen preflight against the final corpus before this image can be pinned.
 RUN python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "/verifier/journeys/8.1"); from o1_j1 import comparators; comparators(Path("/verifier/7.3-bin/zstd"), Path("/verifier/corpus"))'
 ENTRYPOINT ["/verifier/verify.sh"]
+
+FROM toolchain AS bog-83-loghub
+COPY --from=bog83_loghub / /loghub-inputs/
+COPY journeys/8.3/build_mixed_loghub.py journeys/8.3/fixture.py /fixture-builder/
+RUN mkdir /fixtures \
+    && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson
+
+FROM verifier AS bog-blackbox
+COPY --from=bog-83-loghub /fixtures/ /fixtures/
+
+FROM verifier AS slipway
