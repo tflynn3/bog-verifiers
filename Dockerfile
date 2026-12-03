@@ -73,6 +73,12 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = 276bc9b1bd53949687565f004130e51c95028666 \
     && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.5.0 ./cmd/bog
 
+FROM toolchain AS bog-v80
+RUN git clone -q --depth 1 --branch v8.0.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 814789a1d1513ef059edf9dfbd12417124a1ed8c \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.0.0 ./cmd/bog
+
 FROM toolchain AS sqlite-75
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -129,6 +135,11 @@ RUN mkdir /loghub \
     && zstd -q -T1 -3 /loghub/loghub-6.1.log -o /loghub/loghub-6.1-level3.zst \
     && rm /loghub/loghub-6.1.log
 
+FROM toolchain AS bog-81-fixtures
+COPY --from=raw-search-tools /tools/zstd /usr/local/bin/zstd
+COPY journeys/8.1/fixture.py /fixture.py
+RUN python3 -B /fixture.py /archives /usr/local/bin/zstd
+
 FROM toolchain
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
@@ -164,11 +175,13 @@ COPY --from=bog-v71 /bog-v7.1.0 /verifier/bog-v7.1.0
 COPY --from=bog-v72 /bog-v7.2.0 /verifier/bog-v7.2.0
 COPY --from=bog-75-baseline /bog-7.5-baseline /verifier/bog-7.5-baseline
 COPY --from=bog-v75 /bog-v7.5.0 /verifier/bog-v7.5.0
+COPY --from=bog-v80 /bog-v8.0.0 /verifier/bog-v8.0.0
 COPY --from=sqlite-75 /sqlite3-7.5 /verifier/sqlite3-7.5
 COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
 COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
+COPY --from=bog-81-fixtures /archives/ /verifier/corpus/
 COPY probes/ /verifier/probes/
 RUN python3 -B /verifier/journeys/7.1/fixture.py > /verifier/corpus/bog-7.1-history.ndjson
 RUN python3 -B /verifier/journeys/7.2/dataset.py /verifier/corpus \
@@ -181,6 +194,7 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
     && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
     && test -x /verifier/bog-7.5-baseline && test -x /verifier/bog-v7.5.0 \
+    && test -x /verifier/bog-v8.0.0 \
     && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
     && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
     && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
