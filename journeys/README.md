@@ -62,21 +62,18 @@ python3 -B journeys/8.0/cloud_50gb.py --bog /path/to/rc/bog --workdir /path/on/e
 
 The `bog-blackbox` target and the default Slipway image both package the
 read-only mixed Loghub fixture and its SHA-256 file under `/fixtures`.
-The build fetches the four pinned archives from Zenodo record 8196385.
-Run O1/J3 and O3/J1 on bog-linux-01 with a workload directory on ext4.
-For factory-managed Jobs, apply the [KSlip v0.2.0 controller patch](../infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch)
-to the controller source and deploy that build. The controller provisions the
-mount before Job creation for `bog-blackbox` journey steps containing either
-ID with the default `bog-linux-01` host. The cluster needs a schedulable node
-with the `kubernetes.io/hostname=bog-linux-01` label and an ext4 kubelet volume
-directory. The controller mounts a disk-backed `emptyDir` at `/bog-workload`
-and grants group 65532 access. Operators constructing Jobs directly can use
-the equivalent [Job patch](../infrastructure/bog-8.3-ext4-job.patch.yaml).
-An existing ext4 volume at a different path can be supplied with
-`SLIPWAY_PARAM_BOG83_WORKDIR`. On native Linux the runner can also use the
-system temporary directory if it is on ext4. The runner creates a private
-directory for each journey and returns an infrastructure error when it cannot
-create that directory on ext4.
+The build uses checksum-verified excerpts from Zenodo record 8196385.
+On bog-linux-01, O1/J3 and O3/J1 accept writable ext4 and overlay.
+For factory-managed Jobs with a dedicated ext4 mount, deploy the
+[KSlip v0.2.0 controller patch](../infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch)
+and provision the [local volume and claim](../infrastructure/bog-8.3-ext4-storage.yaml).
+The controller schedules matching Jobs on `bog-linux-01` and mounts the
+`bog-83-ext4` claim at `/bog-workload`. Operators constructing Jobs
+directly can use the [Job patch](../infrastructure/bog-8.3-ext4-job.patch.yaml).
+Set `SLIPWAY_PARAM_BOG83_WORKDIR` to specify a workspace root. With no
+override, the runner prefers writable ext4 and can use writable overlay
+in Jobs without the mount. The runner creates a private directory for each
+journey and returns an infrastructure error if no suitable directory is writable.
 
 Run `bog/8.3/O1/J3` on bog-linux-01 with `SLIPWAY_PARAM_BOG83_HOST=bog-linux-01`
 and `SLIPWAY_PARAM_BOG83_WORKDIR` pointing to the ext4 workload mount. Run the

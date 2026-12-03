@@ -74,7 +74,7 @@ def bog83_ext4_workspace(work=None):
             roots.append(Path(work))
         roots.append(Path(tempfile.gettempdir()))
     problems = []
-    overlay_fallback = None
+    overlay_roots = []
     for candidate in dict.fromkeys(roots):
         try:
             root = candidate.resolve(strict=True)
@@ -83,13 +83,17 @@ def bog83_ext4_workspace(work=None):
             ).strip()
             if filesystem == "ext4":
                 return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=root)
-            if filesystem == "overlay" and overlay_fallback is None:
-                overlay_fallback = root
-            problems.append(f"{root} is {filesystem}")
+            if filesystem == "overlay":
+                overlay_roots.append(root)
+            else:
+                problems.append(f"{root} is {filesystem}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             problems.append(f"{candidate}: {exc}")
-    if overlay_fallback is not None:
-        return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=overlay_fallback)
+    for root in dict.fromkeys(overlay_roots):
+        try:
+            return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=root)
+        except OSError as exc:
+            problems.append(f"{root}: {exc}")
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
@@ -100,9 +104,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
                      tempfile.TemporaryDirectory(prefix="bog-journey-"))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
-                  f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
-                  f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount"
+        detail = (f"; mount the bog-83-ext4 claim at {BOG83_WORKLOAD_MOUNT} on bog-linux-01 "
+                  f"or set {BOG83_WORKDIR_PARAM} to a writable ext4 or overlay directory"
                   if local_ext4 else "")
         return {"name": journey_id, "status": "infra_error",
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}

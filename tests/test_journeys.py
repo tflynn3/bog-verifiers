@@ -280,7 +280,31 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(result["diagnostic"], "expected ready; observed candidate exit 42")
                 self.assertEqual(list(mount.iterdir()), [])
 
-    def test_frozen_mixed_journeys_start_engines_on_ext4(self):
+    def test_mixed_loghub_tries_later_overlay_when_first_is_unwritable(self):
+        root = Path(self.tmp.name).resolve()
+        work = root / "verifier-work"
+        work.mkdir()
+        create = tempfile.TemporaryDirectory
+
+        def create_workspace(*, prefix, dir):
+            if dir == work:
+                raise PermissionError("read-only verifier workspace")
+            return create(prefix=prefix, dir=dir)
+
+        with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", root / "unmounted"), \
+                patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=""), \
+                patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
+                patch.object(journeys.tempfile, "gettempdir", return_value=str(root)), \
+                patch.object(journeys.tempfile, "TemporaryDirectory", side_effect=create_workspace):
+            with journeys.bog83_ext4_workspace(work) as tmp:
+                workspace = Path(tmp)
+                self.assertEqual(workspace.parent, root)
+            self.assertFalse(workspace.exists())
+            with patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=str(work)):
+                with self.assertRaisesRegex(ValueError, "read-only verifier workspace"):
+                    journeys.bog83_ext4_workspace(work)
+
+    def test_frozen_mixed_journeys_start_engines_on_ext4_and_overlay(self):
         directory = ROOT / "journeys"
         journey_id = "bog/8.3/O3/J1"
         script_path = directory / journeys.load_registry(directory)[journey_id]
@@ -357,6 +381,17 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
+                # Reproduce the Job with no mount and only overlay scratch space.
+                overlay_fs = overlay / "findmnt"
+                overlay_fs.write_text("#!/bin/sh\nprintf 'overlay\\n'\n")
+                overlay_fs.chmod(0o755)
+                with patch.object(journeys.tempfile, "gettempdir", return_value=str(overlay)), \
+                        patch.dict(os.environ, PATH=f"{overlay}:{path}", WORKLOAD=str(overlay)):
+                    [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
+                                                     timeout=5, directory=self.dir, work=overlay)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(overlay.iterdir()), [overlay_fs])
             # The managed Job supplies /bog-workload while the verifier's own
             # workspace can remain on the container root filesystem.
             with patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=str(mount),

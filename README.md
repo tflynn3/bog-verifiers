@@ -57,14 +57,15 @@ the documented WAL and commit marker.
 
 ### Bog 8.3 benchmark storage
 
-`bog/8.3/O1/J3` and `bog/8.3/O3/J1` require writable ext4 on
-`bog-linux-01`. The runner checks `SLIPWAY_PARAM_BOG83_WORKDIR` when set,
-otherwise it tries `/bog-workload`, the verifier workspace, and the system
-temporary directory in order. It creates a private directory on the first
-writable ext4 location. Both the runner and the frozen scripts check the
-filesystem type.
+`bog/8.3/O1/J3` and `bog/8.3/O3/J1` accept ext4 and overlay on
+`bog-linux-01`. The runner uses `SLIPWAY_PARAM_BOG83_WORKDIR` when set.
+Otherwise it checks `/bog-workload`, the verifier workspace, and the
+system temporary directory. It creates a private directory on writable
+ext4 if available and falls back to writable overlay. Both the runner
+and the frozen scripts check the filesystem type.
 
-For managed jobs, register `bog-linux-01` as a Kubernetes worker. Prepare
+To provision a dedicated ext4 mount for managed jobs, register
+`bog-linux-01` as a Kubernetes worker. Prepare
 `/srv/bog-workload` on its benchmark disk, verify `findmnt -n -o FSTYPE
 --target /srv/bog-workload` reports `ext4`, and make the directory writable by
 UID/GID 65532. Apply the [local volume and claim](infrastructure/bog-8.3-ext4-storage.yaml)
@@ -77,11 +78,11 @@ to that mount. The runner creates and cleans up a private directory there for
 each journey. Make the pinned verifier image available to the worker's container
 runtime.
 
-An image rebuild updates the Verifier registration. The kslip controller
-deployment supplies the Job's volume and scheduling configuration. Before
-retrying, check that the benchmark node is Ready, the claim is Bound, and the
-generated Job template contains the node selector and workload mount. For
-externally generated Jobs, apply the
+An image rebuild updates the Verifier registration. Launch acceptance
+retries with the new image digest so they use the current runner and
+journey scripts. For dedicated ext4 jobs, check that the benchmark node
+is Ready, the claim is Bound, and the generated Job template contains
+the node selector and workload mount. For externally generated Jobs, apply the
 [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 
 ## Default coverage
