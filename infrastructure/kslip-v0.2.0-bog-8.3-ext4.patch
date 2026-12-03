@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -374,7 +374,42 @@
+@@ -374,7 +374,50 @@
  		},
  	}
  	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -35,7 +35,15 @@
 +					ClaimName: "bog-83-ext4",
 +				}},
 +			})
-+			pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
++			container := &pod.Containers[0]
++			workspace := corev1.EnvVar{Name: "KSLIP_PARAM_BOG83_WORKDIR", Value: "/bog-workload"}
++			i := slices.IndexFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == workspace.Name })
++			if i >= 0 {
++				container.Env[i] = workspace
++			} else {
++				container.Env = append(container.Env, workspace)
++			}
++			container.VolumeMounts = append(container.VolumeMounts,
 +				corev1.VolumeMount{Name: "bog-workload", MountPath: "/bog-workload"})
 +			return
 +		}
@@ -45,7 +53,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog83_workspace_test.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,90 @@
 +package workflow
 +
 +import (
@@ -60,7 +68,7 @@
 +func TestBog83VerifierJobWorkspace(t *testing.T) {
 +	for _, tc := range []struct {
 +		name, verifier, journeys, host, workdir string
-+		mounted                                 bool
++		mounted                               bool
 +	}{
 +		{"visibility", "bog-blackbox", "bog/8.3/O3/J1", "", "", true},
 +		{"replay", "bog-blackbox", "bog/8.3/O1/J1, bog/8.3/O1/J3", "bog-linux-01", "", true},
@@ -89,6 +97,18 @@
 +				pod.SecurityContext.FSGroup == nil || *pod.SecurityContext.FSGroup != 65532 ||
 +				*pod.SecurityContext.RunAsUser != 65532 {
 +				t.Fatalf("unexpected scheduling or security context: %+v, %+v", pod.NodeSelector, pod.SecurityContext)
++			}
++			bindings := 0
++			for _, env := range container.Env {
++				if env.Name == "KSLIP_PARAM_BOG83_WORKDIR" {
++					bindings++
++					if env.Value != "/bog-workload" {
++						t.Fatalf("unexpected workspace parameter: %+v", env)
++					}
++				}
++			}
++			if bindings != 1 {
++				t.Fatalf("expected one workspace binding, got %d", bindings)
 +			}
 +			if len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim == nil ||
 +				pod.Volumes[0].PersistentVolumeClaim.ClaimName != "bog-83-ext4" ||

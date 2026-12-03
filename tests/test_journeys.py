@@ -280,7 +280,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(result["diagnostic"], "expected ready; observed candidate exit 42")
                 self.assertEqual(list(mount.iterdir()), [])
 
-    def test_frozen_mixed_visibility_dispatch_checks_checksum_and_launches_candidate(self):
+    def test_frozen_mixed_journeys_start_engines_on_ext4(self):
         directory = ROOT / "journeys"
         journey_id = "bog/8.3/O3/J1"
         script_path = directory / journeys.load_registry(directory)[journey_id]
@@ -323,6 +323,7 @@ module['run'](journey, timeout=90, cleanup=False)
                 [result] = self.run_ids([journey_id], timeout=5)
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn("is overlay", result["diagnostic"])
+                self.assertIn("bog-83-ext4 claim", result["diagnostic"])
             with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount):
                 [result] = self.run_ids([journey_id], timeout=5)
                 self.assertEqual(result["status"], "infra_error", result)
@@ -358,11 +359,37 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertEqual(list(mount.iterdir()), [])
             # The managed Job supplies /bog-workload while the verifier's own
             # workspace can remain on the container root filesystem.
-            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount):
+            with patch.dict(os.environ, SLIPWAY_PARAM_BOG83_WORKDIR=str(mount),
+                            SLIPWAY_PARAM_BOG83_HOST=""):
                 [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
                                                  timeout=5, directory=self.dir, work=overlay)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(mount.iterdir()), [])
+
+                replay_id = "bog/8.3/O1/J3"
+                replay_script = directory / journeys.load_registry(directory)[replay_id]
+                self.assertEqual(replay_script, directory / "8.3" / "o1_j3.py")
+                peer = mount.parent / "victoria-logs-1.55.0"
+                peer.write_text('#!/bin/sh\n'
+                                'case "$1" in "-storageDataPath=$WORKLOAD/"*) '
+                                'echo "mixed replay peer launched"; exit 42 ;; *) exit 43 ;; esac\n')
+                peer.chmod(0o755)
+                probe = self.dir / "mixed_replay_smoke.py"
+                probe.write_text(f"""\
+import runpy, sys
+from pathlib import Path
+sys.path.insert(0, {str(replay_script.parent)!r})
+module = runpy.run_path({str(replay_script)!r})
+journey = module['journey']
+journey.__globals__.update(FIXTURE=Path({str(source)!r}), BATCH=1, ROWS=1)
+module['run'](journey, timeout=115, cleanup=False)
+""")
+                self.registry[replay_id] = probe.name
+                with patch.dict(os.environ, PATH=f"{peer.parent}:{path}"):
+                    [result] = self.run_ids([replay_id], timeout=5)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("exit 42 (mixed replay peer launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
 
     def test_loghub_bundle_preserves_frozen_fixture_inputs(self):

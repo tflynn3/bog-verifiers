@@ -72,9 +72,16 @@ in the Job's namespace (the supplied manifest uses `kagent`).
 
 Deploy kslip v0.2.0 with [the controller patch](infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch).
 It schedules the affected Job on `bog-linux-01` and mounts the `bog-83-ext4`
-claim at `/bog-workload`. The runner creates and cleans up a private workspace
-for each journey on that mount. Make the pinned verifier image available to
-the worker's container runtime. For externally generated Jobs, apply the
+claim at `/bog-workload`. The Job also sets the verifier's workspace parameter
+to that mount. The runner creates and cleans up a private directory there for
+each journey. Make the pinned verifier image available to the worker's container
+runtime.
+
+An image rebuild updates the Verifier registration. The kslip controller
+deployment supplies the Job's volume and scheduling configuration. Before
+retrying, check that the benchmark node is Ready, the claim is Bound, and the
+generated Job template contains the node selector and workload mount. For
+externally generated Jobs, apply the
 [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 
 ## Default coverage
