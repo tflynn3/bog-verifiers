@@ -67,6 +67,12 @@ WORKDIR /baseline
 RUN test "$(git rev-parse HEAD)" = fba6edc73c90d99988d1ef2af14fcbacb4d9f51a \
     && go build -mod=readonly -trimpath -o /bog-7.5-baseline ./cmd/bog
 
+FROM toolchain AS bog-v75
+RUN git clone -q --depth 1 --branch v7.5.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 276bc9b1bd53949687565f004130e51c95028666 \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v7.5.0 ./cmd/bog
+
 FROM toolchain AS sqlite-75
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -157,6 +163,7 @@ COPY --from=bog-v70 /bog-v7.0.0 /verifier/bog-v7.0.0
 COPY --from=bog-v71 /bog-v7.1.0 /verifier/bog-v7.1.0
 COPY --from=bog-v72 /bog-v7.2.0 /verifier/bog-v7.2.0
 COPY --from=bog-75-baseline /bog-7.5-baseline /verifier/bog-7.5-baseline
+COPY --from=bog-v75 /bog-v7.5.0 /verifier/bog-v7.5.0
 COPY --from=sqlite-75 /sqlite3-7.5 /verifier/sqlite3-7.5
 COPY --from=raw-search-tools /tools/ /verifier/7.3-bin/
 COPY --from=victoria-logs /victoria-logs-1.55.0 /usr/local/bin/victoria-logs-1.55.0
@@ -173,7 +180,8 @@ RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && co
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \
     && test -x /verifier/bog-v7.1.0 && test -x /verifier/bog-v7.2.0 \
-    && test -x /verifier/bog-7.5-baseline && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
+    && test -x /verifier/bog-7.5-baseline && test -x /verifier/bog-v7.5.0 \
+    && test -x /verifier/sqlite3-7.5 && command -v stdbuf \
     && /verifier/7.3-bin/rg --version | grep -q '^ripgrep 14[.]1[.]1' \
     && /verifier/7.3-bin/zstd --version | grep -q 'v1[.]5[.]7' \
     && command -v victoria-logs-1.55.0 && command -v rg \

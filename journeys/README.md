@@ -49,3 +49,13 @@ existing writable tmpfs for disk exhaustion.
 The 0.3 journeys enforce the RC memory limit through Linux `/proc`. The verifier image builds
 and includes the Linux v0.2.0 binary pinned to `73ab42cd636a4b87e75656ca05776f20704dcaf0` for
 O1/J2. During the journey both binaries run locally and use the same data directory.
+
+The 8.0 verifier image includes the Linux v7.5.0 executable pinned to commit
+`276bc9b1bd53949687565f004130e51c95028666` for the O1/J2 in-place upgrade.
+
+Run the separate 50 GB cloud acceptance on one Linux `n2-standard-8` VM with a local ext4 SSD.
+Use the same release candidate and a fresh work directory on that SSD.
+
+```sh
+python3 -B journeys/8.0/cloud_50gb.py --bog /path/to/rc/bog --workdir /path/on/ext4/work
+```
