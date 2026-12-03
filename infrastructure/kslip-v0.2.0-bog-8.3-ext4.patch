@@ -1,0 +1,91 @@
+--- a/internal/workflow/verify.go
++++ b/internal/workflow/verify.go
+@@ -376,3 +376,32 @@
+-	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
+-	return job
++	provisionBog83Workspace(stepSpec.Verify, &job.Spec.Template.Spec)
++	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
++	return job
++}
++
++// provisionBog83Workspace applies the Bog factory's storage profile before
++// creating a Job. The benchmark node must back disk-backed emptyDir with ext4.
++func provisionBog83Workspace(step *v1.WorkflowVerifyStep, pod *corev1.PodSpec) {
++	params := step.Params
++	if step.Verifier != "bog-blackbox" || params["mode"] != "journeys" {
++		return
++	}
++	if host := params["bog83_host"]; host != "" && host != "bog-linux-01" {
++		return
++	}
++	if params["bog83_workdir"] != "" {
++		return
++	}
++	for id := range strings.SplitSeq(params["journeys"], ",") {
++		switch strings.TrimSpace(id) {
++		case "bog/8.3/O1/J3", "bog/8.3/O3/J1":
++			pod.NodeSelector = map[string]string{"kubernetes.io/hostname": "bog-linux-01"}
++			pod.SecurityContext.FSGroup = new(int64(65532))
++			pod.Volumes = append(pod.Volumes, corev1.Volume{
++				Name: "bog-workload", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
++			})
++			pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
++				corev1.VolumeMount{Name: "bog-workload", MountPath: "/bog-workload"})
++			return
++		}
++	}
+ }
+--- /dev/null
++++ b/internal/workflow/bog83_workspace_test.go
+@@ -0,0 +1,51 @@
++package workflow
++
++import (
++	"testing"
++
++	"sigs.k8s.io/controller-runtime/pkg/client"
++
++	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
++)
++
++func TestBog83VerifierJobWorkspace(t *testing.T) {
++	for _, tc := range []struct {
++		name, verifier, journeys, host, workdir string
++		mounted                                 bool
++	}{
++		{"visibility", "bog-blackbox", "bog/8.3/O3/J1", "", "", true},
++		{"replay", "bog-blackbox", "bog/8.3/O1/J1, bog/8.3/O1/J3", "bog-linux-01", "", true},
++		{"crash only", "bog-blackbox", "bog/8.3/O2/J1", "", "", false},
++		{"other verifier", "another-verifier", "bog/8.3/O3/J1", "", "", false},
++		{"cloud", "bog-blackbox", "bog/8.3/O1/J3", "gcp-us-central1", "", false},
++		{"operator storage", "bog-blackbox", "bog/8.3/O3/J1", "", "/custom-ext4", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			s := runState{Reconciler: &Reconciler{}, run: newVerifiedWorkflow("https://example.com/project")}
++			step := v1.WorkflowStep{Verify: &v1.WorkflowVerifyStep{
++				Verifier: tc.verifier,
++				Params: map[string]string{"mode": "journeys", "journeys": tc.journeys,
++					"bog83_host": tc.host, "bog83_workdir": tc.workdir},
++			}}
++			job := s.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{}, 60, nil, nil)
++			pod := job.Spec.Template.Spec
++			container := pod.Containers[0]
++			if !tc.mounted {
++				if len(pod.Volumes) != 0 || len(container.VolumeMounts) != 0 || len(pod.NodeSelector) != 0 {
++					t.Fatal("unrelated verifier Job received a benchmark workspace")
++				}
++				return
++			}
++			if pod.NodeSelector["kubernetes.io/hostname"] != "bog-linux-01" ||
++				pod.SecurityContext.FSGroup == nil || *pod.SecurityContext.FSGroup != 65532 ||
++				*pod.SecurityContext.RunAsUser != 65532 {
++				t.Fatalf("unexpected scheduling or security context: %+v, %+v", pod.NodeSelector, pod.SecurityContext)
++			}
++			if len(pod.Volumes) != 1 || pod.Volumes[0].EmptyDir == nil || pod.Volumes[0].EmptyDir.Medium != "" ||
++				len(container.VolumeMounts) != 1 || container.VolumeMounts[0].Name != pod.Volumes[0].Name ||
++				container.VolumeMounts[0].MountPath != "/bog-workload" || container.VolumeMounts[0].ReadOnly {
++				t.Fatalf("unexpected workload volume or mount: %+v, %+v", pod.Volumes, container.VolumeMounts)
++			}
++		})
++	}
++}

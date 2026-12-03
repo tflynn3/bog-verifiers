@@ -314,17 +314,22 @@ module['batches'].__globals__.update(BATCH=1, ROWS=1)
 module['run'](journey, timeout=90, cleanup=False)
 """)
         self.registry[journey_id] = probe.name
-        with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount), \
-                patch.dict(os.environ, PATH=path, WORKLOAD=str(mount),
-                           SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=""):
-            [result] = self.run_ids([journey_id], timeout=5)
-            self.assertEqual(result["status"], "infra_error", result)
-            self.assertIn("SHA-256 mismatch", result["diagnostic"])
-            checksum.write_text(f"{hashlib.sha256(payload).hexdigest()}  {source.name}\n")
-            [result] = self.run_ids([journey_id], timeout=5)
-            self.assertEqual(result["status"], "rejected", result)
-            self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
-            self.assertEqual(list(mount.iterdir()), [])
+        with patch.dict(os.environ, PATH=path, WORKLOAD=str(mount),
+                        SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=""):
+            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount.parent / "unmounted"), \
+                    patch.object(journeys.subprocess, "check_output", return_value="overlay\n"):
+                [result] = self.run_ids([journey_id], timeout=5)
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn("is overlay", result["diagnostic"])
+            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount):
+                [result] = self.run_ids([journey_id], timeout=5)
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn("SHA-256 mismatch", result["diagnostic"])
+                checksum.write_text(f"{hashlib.sha256(payload).hexdigest()}  {source.name}\n")
+                [result] = self.run_ids([journey_id], timeout=5)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(mount.iterdir()), [])
 
     def test_loghub_bundle_preserves_frozen_fixture_inputs(self):
         with tarfile.open(LOGHUB_BUNDLE) as bundle:

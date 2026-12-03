@@ -64,12 +64,14 @@ The `bog-blackbox` target and the default Slipway image both package the
 read-only mixed Loghub fixture and its SHA-256 file under `/fixtures`.
 The build fetches the four pinned archives from Zenodo record 8196385.
 Run O1/J3 and O3/J1 on bog-linux-01 with a workload directory on ext4.
-For Slipway, merge [`infrastructure/bog-8.3-ext4-job.patch.yaml`](../infrastructure/bog-8.3-ext4-job.patch.yaml)
-into the verifier Job before creation when its journey list contains either
-of these IDs and its host is `bog-linux-01` (the default). The patch assumes
-the Kubernetes node has that hostname label and its kubelet volume directory
-is on ext4. It mounts a disk-backed `emptyDir` at `/bog-workload`, gives UID
-65532 access through its group, and leaves the rest of the Job spec intact.
+For factory-managed Jobs, apply the [KSlip v0.2.0 controller patch](../infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch)
+to the controller source and deploy that build. The controller provisions the
+mount before Job creation for `bog-blackbox` journey steps containing either
+ID with the default `bog-linux-01` host. The cluster needs a schedulable node
+with the `kubernetes.io/hostname=bog-linux-01` label and an ext4 kubelet volume
+directory. The controller mounts a disk-backed `emptyDir` at `/bog-workload`
+and grants group 65532 access. Operators constructing Jobs directly can use
+the equivalent [Job patch](../infrastructure/bog-8.3-ext4-job.patch.yaml).
 An existing ext4 volume at a different path can be supplied with
 `SLIPWAY_PARAM_BOG83_WORKDIR`. On native Linux the runner can also use the
 system temporary directory if it is on ext4. The runner creates a private
