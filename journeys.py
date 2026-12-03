@@ -63,28 +63,37 @@ def last_line(text):
     return (lines[-1] if lines else "")[:MESSAGE_LIMIT]
 
 
-def bog83_ext4_root():
+def bog83_ext4_root(work=None):
     configured = os.environ.get(BOG83_WORKDIR_PARAM)
-    root = Path(configured) if configured else BOG83_WORKLOAD_MOUNT
-    if not configured and not root.exists():
-        root = Path(tempfile.gettempdir())
-    root = root.resolve(strict=True)
-    filesystem = subprocess.check_output(
-        ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], text=True, timeout=3,
-    ).strip()
-    if filesystem != "ext4":
-        raise ValueError(f"journey work directory must be on ext4: {root} is {filesystem}")
-    return root
+    if configured:
+        roots = [Path(configured)]
+    elif BOG83_WORKLOAD_MOUNT.exists():
+        roots = [BOG83_WORKLOAD_MOUNT]
+    else:
+        roots = [Path(tempfile.gettempdir())]
+        if work is not None:
+            roots.insert(0, Path(work))
+    filesystems = []
+    for candidate in roots:
+        root = candidate.resolve(strict=True)
+        filesystem = subprocess.check_output(
+            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], text=True, timeout=3,
+        ).strip()
+        if filesystem == "ext4":
+            return root
+        filesystems.append(f"{root} is {filesystem}")
+    raise ValueError("journey work directory must be on ext4: " + ", ".join(filesystems))
 
 
-def run_journey(journey_id, script, binary, corpus, timeout):
+def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = (journey_id in BOG83_EXT4_JOURNEYS and
                   os.environ.get("SLIPWAY_PARAM_BOG83_HOST", "bog-linux-01") == "bog-linux-01")
     try:
-        parent = bog83_ext4_root() if local_ext4 else None
+        parent = bog83_ext4_root(work) if local_ext4 else None
         workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=parent)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        detail = (f"; set {BOG83_WORKDIR_PARAM} to a writable ext4 workload mount"
+        detail = (f"; mount writable ext4 storage at {BOG83_WORKLOAD_MOUNT} "
+                  f"or set {BOG83_WORKDIR_PARAM} to a writable ext4 workload mount"
                   if local_ext4 else "")
         return {"name": journey_id, "status": "infra_error",
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
@@ -114,7 +123,7 @@ def run_journey(journey_id, script, binary, corpus, timeout):
                 "diagnostic": f"journey harness exited {proc.returncode}: {message}"}
 
 
-def run_journeys(ids, registry, binary, corpus=CORPUS_DIR, timeout=DEFAULT_TIMEOUT, directory=None):
+def run_journeys(ids, registry, binary, corpus=CORPUS_DIR, timeout=DEFAULT_TIMEOUT, directory=None, *, work=None):
     base = Path(directory or JOURNEY_DIR).resolve()
     results = []
     for journey_id in ids:
@@ -128,7 +137,7 @@ def run_journeys(ids, registry, binary, corpus=CORPUS_DIR, timeout=DEFAULT_TIMEO
             results.append({"name": journey_id, "status": "infra_error",
                             "diagnostic": f"journey script {relative} is missing"})
             continue
-        results.append(run_journey(journey_id, script, binary, corpus, timeout))
+        results.append(run_journey(journey_id, script, binary, corpus, timeout, work=work))
     return results
 
 
@@ -191,7 +200,7 @@ def main(source, work, sha, verify):
     except (ValueError, json.JSONDecodeError) as exc:
         return infra(str(exc))
     (work / "stage").write_text(f"journeys ({len(ids)})")
-    results = run_journeys(ids, registry, binary)
+    results = run_journeys(ids, registry, binary, work=work)
     for entry in results:
         print(f"JOURNEY {entry['name']} {entry['status']} {entry.get('seconds', 0)}s {entry.get('diagnostic', '')}")
     result["suites"] = results

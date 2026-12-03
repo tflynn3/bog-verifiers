@@ -55,6 +55,22 @@ the documented WAL and commit marker.
   default 64 MiB container `/dev/shm`. `SLIPWAY_PARAM_ENOSPC_MOUNT` selects
   another suitable mount.
 
+### Bog 8.3 benchmark storage
+
+`bog/8.3/O1/J3` and `bog/8.3/O3/J1` require writable ext4 on
+`bog-linux-01`. The runner checks `SLIPWAY_PARAM_BOG83_WORKDIR` when set,
+then the provisioned `/bog-workload` mount when present. For native runs
+without either, it checks the verifier workspace and the system temporary
+directory. Both the runner and the frozen scripts check the filesystem type.
+
+For managed jobs, apply [the controller patch](infrastructure/kslip-v0.2.0-bog-8.3-ext4.patch)
+to kslip v0.2.0 and deploy that controller. The patch selects the Kubernetes
+node with hostname `bog-linux-01` and adds a per-job, disk-backed
+`emptyDir` writable by UID 65532. The node must be part of the cluster and
+its kubelet volume directory must be backed by ext4. The [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml)
+provides the equivalent fields for a Job template before creation.
+Rebuilding the verifier image alone cannot add a volume to a Job.
+
 ## Default coverage
 
 - Captured Apache, Git daemon, and application logs and seeded events exercise

@@ -3,8 +3,8 @@
 @@ -376,3 +376,32 @@
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
 -	return job
-+	provisionBog83Workspace(stepSpec.Verify, &job.Spec.Template.Spec)
 +	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
++	provisionBog83Workspace(stepSpec.Verify, &job.Spec.Template.Spec)
 +	return job
 +}
 +
@@ -37,10 +37,11 @@
  }
 --- /dev/null
 +++ b/internal/workflow/bog83_workspace_test.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,76 @@
 +package workflow
 +
 +import (
++	"strings"
 +	"testing"
 +
 +	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -87,5 +88,29 @@
 +				t.Fatalf("unexpected workload volume or mount: %+v, %+v", pod.Volumes, container.VolumeMounts)
 +			}
 +		})
++	}
++}
++
++func TestBog83WorkspacePreservesSourceDelivery(t *testing.T) {
++	opts := VerifierPodOptions{
++		SourceURL:     "https://source.example",
++		SourceImage:   testVerifierImagePrefix + strings.Repeat("a", 64),
++		SourceAccount: "bundle-reader",
++	}
++	s := runState{Reconciler: &Reconciler{VerifierPods: opts}, run: newVerifiedWorkflow("https://example.com/project")}
++	step := s.run.Spec.Steps[1]
++	step.Verify.Verifier = "bog-blackbox"
++	step.Verify.Params = map[string]string{"mode": "journeys", "journeys": "bog/8.3/O3/J1"}
++	evidence := &v1.WorkflowVerification{CandidateCommit: strings.Repeat("a", 40)}
++	pod := s.verifierJob(step, evidence, client.ObjectKey{}, 60, nil, nil).Spec.Template.Spec
++	if len(pod.InitContainers) != 1 || len(pod.Volumes) != 3 ||
++		pod.Volumes[0].Name != "source" || pod.Volumes[1].Name != "source-token" ||
++		pod.Volumes[2].Name != "bog-workload" || pod.Volumes[2].EmptyDir == nil {
++		t.Fatalf("expected source and workload volumes, got %+v", pod.Volumes)
++	}
++	mounts := pod.Containers[0].VolumeMounts
++	if len(mounts) != 2 || mounts[0].Name != "source" || !mounts[0].ReadOnly ||
++		mounts[1].Name != "bog-workload" || mounts[1].ReadOnly {
++		t.Fatalf("expected read-only source and writable workload mounts, got %+v", mounts)
 +	}
 +}

@@ -265,13 +265,15 @@ class JourneysTest(unittest.TestCase):
         )
         self.registry.update(dict.fromkeys(ids, probe.name))
 
-        for configured in ("", str(mount)):
-            with self.subTest(configured=bool(configured)), \
-                    patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount if not configured else mount.parent), \
+        for mounted, configured, work in ((mount, "", None),
+                                          (mount.parent / "unmounted", str(mount), None),
+                                          (mount.parent / "unmounted", "", mount)):
+            with self.subTest(mounted=mounted, configured=configured, work=work), \
+                    patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mounted), \
                     patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", WORKLOAD=str(mount),
                                SLIPWAY_PARAM_BOG83_HOST="bog-linux-01",
                                SLIPWAY_PARAM_BOG83_WORKDIR=configured):
-                results = self.run_ids(ids)
+                results = journeys.run_journeys(ids, self.registry, self.binary, directory=self.dir, work=work)
                 self.assertEqual([result["name"] for result in results], ids)
                 for result in results:
                     self.assertEqual(result["status"], "rejected", result)
@@ -327,6 +329,12 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertIn("SHA-256 mismatch", result["diagnostic"])
                 checksum.write_text(f"{hashlib.sha256(payload).hexdigest()}  {source.name}\n")
                 [result] = self.run_ids([journey_id], timeout=5)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(mount.iterdir()), [])
+            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount.parent / "unmounted"):
+                [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
+                                                 timeout=5, directory=self.dir, work=mount)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
