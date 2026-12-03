@@ -332,6 +332,24 @@ module['run'](journey, timeout=90, cleanup=False)
                 self.assertEqual(result["status"], "rejected", result)
                 self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
                 self.assertEqual(list(mount.iterdir()), [])
+            overlay = mount.parent / "overlay"
+            overlay.mkdir()
+            with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", overlay), \
+                    patch.object(journeys.tempfile, "gettempdir", return_value=str(overlay)):
+                # Model a mounted but unusable default alongside the writable
+                # ext4 verifier workspace. The frozen script must still launch.
+                real_check_output = subprocess.check_output
+                def filesystem(command, **kwargs):
+                    if command[-1] == str(overlay):
+                        return "overlay\n"
+                    return real_check_output(command, **kwargs)
+
+                with patch.object(journeys.subprocess, "check_output", side_effect=filesystem):
+                    [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
+                                                     timeout=5, directory=self.dir, work=mount)
+                self.assertEqual(result["status"], "rejected", result)
+                self.assertIn("process exit 42 (mixed visibility candidate launched)", result["diagnostic"])
+                self.assertEqual(list(mount.iterdir()), [])
             with patch.object(journeys, "BOG83_WORKLOAD_MOUNT", mount.parent / "unmounted"):
                 [result] = journeys.run_journeys([journey_id], self.registry, self.binary,
                                                  timeout=5, directory=self.dir, work=mount)

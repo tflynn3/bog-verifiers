@@ -11,6 +11,9 @@ spec:
           emptyDir: {}
       containers:
         - name: verify
+          env:
+            - name: SLIPWAY_PARAM_BOG83_WORKDIR
+              value: /bog-workload
           volumeMounts:
             - name: bog-workload
               mountPath: /bog-workload

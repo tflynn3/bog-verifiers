@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -376,3 +376,32 @@
+@@ -376,3 +376,34 @@
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
 -	return job
 +	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -31,13 +31,15 @@
 +			})
 +			pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
 +				corev1.VolumeMount{Name: "bog-workload", MountPath: "/bog-workload"})
++			pod.Containers[0].Env = append(pod.Containers[0].Env,
++				corev1.EnvVar{Name: "SLIPWAY_PARAM_BOG83_WORKDIR", Value: "/bog-workload"})
 +			return
 +		}
 +	}
  }
 --- /dev/null
 +++ b/internal/workflow/bog83_workspace_test.go
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,80 @@
 +package workflow
 +
 +import (
@@ -86,6 +88,10 @@
 +				len(container.VolumeMounts) != 1 || container.VolumeMounts[0].Name != pod.Volumes[0].Name ||
 +				container.VolumeMounts[0].MountPath != "/bog-workload" || container.VolumeMounts[0].ReadOnly {
 +				t.Fatalf("unexpected workload volume or mount: %+v, %+v", pod.Volumes, container.VolumeMounts)
++			}
++			workspace := container.Env[len(container.Env)-1]
++			if workspace.Name != "SLIPWAY_PARAM_BOG83_WORKDIR" || workspace.Value != container.VolumeMounts[0].MountPath {
++				t.Fatalf("workload path was not delivered to the verifier: %+v", workspace)
 +			}
 +		})
 +	}

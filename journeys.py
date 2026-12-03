@@ -63,34 +63,36 @@ def last_line(text):
     return (lines[-1] if lines else "")[:MESSAGE_LIMIT]
 
 
-def bog83_ext4_root(work=None):
+def bog83_ext4_workspace(work=None):
     configured = os.environ.get(BOG83_WORKDIR_PARAM)
     if configured:
         roots = [Path(configured)]
-    elif BOG83_WORKLOAD_MOUNT.exists():
-        roots = [BOG83_WORKLOAD_MOUNT]
     else:
-        roots = [Path(tempfile.gettempdir())]
+        roots = [BOG83_WORKLOAD_MOUNT] if BOG83_WORKLOAD_MOUNT.exists() else []
         if work is not None:
-            roots.insert(0, Path(work))
-    filesystems = []
-    for candidate in roots:
-        root = candidate.resolve(strict=True)
-        filesystem = subprocess.check_output(
-            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], text=True, timeout=3,
-        ).strip()
-        if filesystem == "ext4":
-            return root
-        filesystems.append(f"{root} is {filesystem}")
-    raise ValueError("journey work directory must be on ext4: " + ", ".join(filesystems))
+            roots.append(Path(work))
+        roots.append(Path(tempfile.gettempdir()))
+    problems = []
+    for candidate in dict.fromkeys(roots):
+        try:
+            root = candidate.resolve(strict=True)
+            filesystem = subprocess.check_output(
+                ["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], text=True, timeout=3,
+            ).strip()
+            if filesystem == "ext4":
+                return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=root)
+            problems.append(f"{root} is {filesystem}")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            problems.append(f"{candidate}: {exc}")
+    raise ValueError("journey work directory must be on ext4 and writable: " + ", ".join(problems))
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = (journey_id in BOG83_EXT4_JOURNEYS and
                   os.environ.get("SLIPWAY_PARAM_BOG83_HOST", "bog-linux-01") == "bog-linux-01")
     try:
-        parent = bog83_ext4_root(work) if local_ext4 else None
-        workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=parent)
+        workspace = (bog83_ext4_workspace(work) if local_ext4 else
+                     tempfile.TemporaryDirectory(prefix="bog-journey-"))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         detail = (f"; mount writable ext4 storage at {BOG83_WORKLOAD_MOUNT} "
                   f"or set {BOG83_WORKDIR_PARAM} to a writable ext4 workload mount"
