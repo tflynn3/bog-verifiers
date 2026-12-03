@@ -215,22 +215,25 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("GET /ready to return 200", result["diagnostic"])
                     self.assertIn("process exit 42 (6.2 smoke baseline launched)", result["diagnostic"])
 
-    def test_mixed_loghub_repair_executes_from_registry(self):
+    def test_mixed_loghub_journeys_execute_from_registry(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
-        journey_id = "bog/8.3/O3/J1"
+        ids = ["bog/8.3/O1/J3", "bog/8.3/O3/J1"]
         tools = Path(self.tmp.name) / "tools"
         tools.mkdir()
         findmnt = tools / "findmnt"
         findmnt.write_text("#!/bin/sh\nprintf 'overlay\\n'\n")
         findmnt.chmod(0o755)
-        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
-            results = journeys.run_journeys([journey_id], registry, self.binary,
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                        SLIPWAY_PARAM_BOG83_HOST="bog-linux-01", SLIPWAY_PARAM_BOG83_WORKDIR=self.tmp.name):
+            results = journeys.run_journeys(ids, registry, self.binary,
                                            timeout=5, directory=directory)
-        code, diagnostic = journeys.summarize(results)
-        self.assertEqual(code, 2, diagnostic)
-        self.assertIn("journey work directory must be on ext4", diagnostic)
-        self.assertIn("is overlay", diagnostic)
+        self.assertEqual([result["name"] for result in results], ids)
+        for result in results:
+            with self.subTest(journey=result["name"]):
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn("journey work directory must be on ext4", result["diagnostic"])
+                self.assertIn("is overlay", result["diagnostic"])
 
     def test_mixed_loghub_repair_checks_checksum_before_launching_candidate(self):
         directory = ROOT / "journeys"
@@ -339,21 +342,27 @@ class JourneysTest(unittest.TestCase):
         md5 = "900150983cd24fb0d6963f7d28e17f72"
         sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
-        for case, expected in (("api", [api]), ("fallback", [api, web]), ("corrupt", [api])):
-            with self.subTest(case=case):
+        for responses in ((b"abc",), (None, b"abc"), (b"partial archive", b"abc"),
+                          (b"corrupt", b"corrupt"), (None, None)):
+            with self.subTest(responses=responses):
+                replies = iter(responses)
+
                 def curl(command, *, check):
                     self.assertTrue(check)
-                    if case == "fallback" and command[-1] == api:
+                    payload = next(replies)
+                    if payload is None:
                         raise subprocess.CalledProcessError(22, command)
-                    Path(command[-2]).write_bytes(b"corrupt" if case == "corrupt" else b"abc")
+                    Path(command[-2]).write_bytes(payload)
 
                 with patch.object(build_loghub_6_0.subprocess, "run", side_effect=curl) as run:
-                    if case == "corrupt":
-                        with self.assertRaisesRegex(ValueError, "unexpected Loghub archive checksum"):
-                            build_loghub_6_0.download(archive, md5)
-                    else:
+                    if responses[-1] == b"abc":
                         self.assertEqual(build_loghub_6_0.download(archive, md5), sha256)
-                self.assertEqual([call.args[0][-1] for call in run.call_args_list], expected)
+                    else:
+                        reason = "unexpected Loghub archive checksum" if responses[-1] else "curl exited 22"
+                        with self.assertRaisesRegex(ValueError, reason):
+                            build_loghub_6_0.download(archive, md5)
+                        self.assertFalse(archive.exists())
+                self.assertEqual([call.args[0][-1] for call in run.call_args_list], [api, web][:len(responses)])
 
     def test_project_limits_repair_checks_monitor_views_through_release(self):
         path = "/projects/a/ingest"

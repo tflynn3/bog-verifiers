@@ -52,24 +52,30 @@ def write_prefix(archive, log_name, count, output, offset):
 
 
 def download(archive, checksum):
-    # The public download route can return 403. The record's content API
-    # serves the same archive, which must still match the frozen checksum.
+    # Both routes serve the same pinned archive. A successful transfer can
+    # still contain a partial response or a gateway page.
     api = f"https://zenodo.org/api/records/8196385/files/{archive.name}/content"
     web = f"https://zenodo.org/records/8196385/files/{archive.name}?download=1"
     curl = ["curl", "-fsSL", "--retry", "3", "--connect-timeout", "10", "-o", str(archive)]
-    try:
-        subprocess.run([*curl, api], check=True)
-    except subprocess.CalledProcessError:
-        subprocess.run([*curl, web], check=True)
-    with archive.open("rb") as stream:
-        md5 = hashlib.md5(usedforsecurity=False)
-        sha256 = hashlib.sha256()
-        while chunk := stream.read(1024 * 1024):
-            md5.update(chunk)
-            sha256.update(chunk)
-    if md5.hexdigest() != checksum:
-        raise ValueError(f"unexpected Loghub archive checksum for {archive.name}")
-    return sha256.hexdigest()
+    errors = []
+    for url in (api, web):
+        archive.unlink(missing_ok=True)
+        try:
+            subprocess.run([*curl, url], check=True)
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"{url}: curl exited {exc.returncode}")
+            continue
+        with archive.open("rb") as stream:
+            md5 = hashlib.md5(usedforsecurity=False)
+            sha256 = hashlib.sha256()
+            while chunk := stream.read(1024 * 1024):
+                md5.update(chunk)
+                sha256.update(chunk)
+        if md5.hexdigest() == checksum:
+            return sha256.hexdigest()
+        errors.append(f"{url}: unexpected Loghub archive checksum")
+    archive.unlink(missing_ok=True)
+    raise ValueError(f"cannot acquire pinned Loghub archive {archive.name}: " + "; ".join(errors))
 
 
 def build(destination):
