@@ -90,7 +90,7 @@ def sqlite_intake(executable, work, payloads, writers, deadline):
                 cleanup.callback(proc.stdin.close)
                 cleanup.callback(proc.stdout.close)
                 os.set_blocking(proc.stdin.fileno(), False)
-                exchange(proc, b".timeout 5000\nPRAGMA synchronous=FULL;\nSELECT 1;\n", 1, ready_by)
+                exchange(proc, b".timeout 30000\nPRAGMA synchronous=FULL;\nSELECT 1;\n", 1, ready_by)
 
             def send(w, start, cancelled):
                 end = min(deadline, start / NS + 30)
