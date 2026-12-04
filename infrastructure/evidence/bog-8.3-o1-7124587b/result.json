@@ -1,0 +1,158 @@
+{
+  "run_name": "bog-journeys-check-o1-7124587b-fad07f-7246",
+  "run_uid": "fa0387f8-61c0-468b-a2c5-93083c493d4d",
+  "step": "o1",
+  "job": "workflow-fa0387f8-61c0-468b-a2c5-93083c493d4d-verify-0-1",
+  "tested_sha": "7124587b6d45c505f60f9daf043c81da8b4eafc0",
+  "image_digest": "sha256:4588006ff638b26132cef92658fafd827acd5844da9f7439bb82ce2bd7fad07f",
+  "workflow_exit_code": 1,
+  "journey": {
+    "classification": "comparator-blocked",
+    "diagnostic": "comparator-blocked: bog_v8_2 revision=aec6c294dcf4f4ade473842e3984bd848f25a26d sha256=3a502154b2793282cda3a4ea1a2c65bcfa4e3eaf5435bed328732c26163d68dc; expected POST /ingest to return an empty 204; observed HTTP 503, body b'busy\\n'; batch_index=2 Content-Length=128772 stage=ingest admission (handler slots or byte reservation); receipts=16/2048; missing denominators=bog_v8_2_rows_per_second, bog_v8_2_allocated_bytes",
+    "environment": {
+      "affinity_cpu_count": 8,
+      "godebug": null,
+      "gomaxprocs": null,
+      "gomaxprocs_env": null,
+      "host": "bog-linux-01",
+      "image_digest": null,
+      "mount": {
+        "fstype": "overlay",
+        "source": "overlay",
+        "target": "/"
+      },
+      "workdir": "/tmp/bog-journey-30eeaqh7"
+    },
+    "executables": {
+      "bog_v8_2": {
+        "git_revision": "aec6c294dcf4f4ade473842e3984bd848f25a26d",
+        "path": "/verifier/bog-v8.2.0",
+        "role": "comparator",
+        "sha256": "3a502154b2793282cda3a4ea1a2c65bcfa4e3eaf5435bed328732c26163d68dc",
+        "vcs_modified": "false",
+        "version": "v8.2.0"
+      },
+      "candidate": {
+        "git_revision": "7124587b6d45c505f60f9daf043c81da8b4eafc0",
+        "path": "/tmp/bog-verify-5bGCuw/bog",
+        "role": "candidate",
+        "sha256": "1d762303e5a393292cf49f900dbe8f55ba228d2dd9b4301daff4d5136b5a61a6",
+        "vcs_modified": "false"
+      },
+      "victoria": {
+        "git_revision": null,
+        "path": "/usr/local/bin/victoria-logs-1.55.0",
+        "role": "comparator",
+        "sha256": "df71eca2bafc8ceb25532316ff3a3b944f386b0d157c337469c984acf42718f9",
+        "vcs_modified": null,
+        "version": "v1.55.0"
+      }
+    },
+    "host": "bog-linux-01",
+    "intake": {
+      "bog_v8_2": {
+        "cgroup_after": {
+          "/sys/fs/cgroup": {
+            "burst_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "cpu.max": "100000 100000",
+            "nr_bursts": 0,
+            "nr_periods": 206,
+            "nr_throttled": 99,
+            "system_usec": 2975776,
+            "throttled_usec": 7020629,
+            "usage_usec": 17517550,
+            "user_usec": 14541773
+          }
+        },
+        "cgroup_before": {
+          "/sys/fs/cgroup": {
+            "burst_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "cpu.max": "100000 100000",
+            "nr_bursts": 0,
+            "nr_periods": 206,
+            "nr_throttled": 99,
+            "system_usec": 2943119,
+            "throttled_usec": 7020629,
+            "usage_usec": 17432016,
+            "user_usec": 14488896
+          }
+        },
+        "fixture_source_sha256": null,
+        "receipt_count": 16,
+        "replay_sha256": "04608e597ffa6e5b8cbaa61992b68ef0d5134274488fd981ac6d8687d2bf64c2",
+        "rows_per_second": null,
+        "total_batches": 2048,
+        "writers": 32
+      },
+      "candidate": {
+        "receipt_count": null,
+        "rows_per_second": null
+      },
+      "victoria": {
+        "cgroup_after": {
+          "/sys/fs/cgroup": {
+            "burst_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "cpu.max": "100000 100000",
+            "nr_bursts": 0,
+            "nr_periods": 192,
+            "nr_throttled": 99,
+            "system_usec": 2894277,
+            "throttled_usec": 7020629,
+            "usage_usec": 17209326,
+            "user_usec": 14315048
+          }
+        },
+        "cgroup_before": {
+          "/sys/fs/cgroup": {
+            "burst_usec": 0,
+            "core_sched.force_idle_usec": 0,
+            "cpu.max": "100000 100000",
+            "nr_bursts": 0,
+            "nr_periods": 149,
+            "nr_throttled": 68,
+            "system_usec": 2020490,
+            "throttled_usec": 6240220,
+            "usage_usec": 13281799,
+            "user_usec": 11261308
+          }
+        },
+        "fixture_source_sha256": null,
+        "receipt_count": 2048,
+        "replay_sha256": "04608e597ffa6e5b8cbaa61992b68ef0d5134274488fd981ac6d8687d2bf64c2",
+        "rows_per_second": 478657.82237519964,
+        "total_batches": 2048,
+        "writers": 32
+      }
+    },
+    "name": "bog/8.3/O1/J1",
+    "refusal": {
+      "admission_stage": "ingest admission (handler slots or byte reservation)",
+      "batch_index": 2,
+      "body_repr": "b'busy\\n'",
+      "content_length": 128772,
+      "executable": {
+        "git_revision": "aec6c294dcf4f4ade473842e3984bd848f25a26d",
+        "path": "/verifier/bog-v8.2.0",
+        "role": "comparator",
+        "sha256": "3a502154b2793282cda3a4ea1a2c65bcfa4e3eaf5435bed328732c26163d68dc",
+        "vcs_modified": "false",
+        "version": "v8.2.0"
+      },
+      "frozen_diagnostic": "expected POST /ingest to return an empty 204; observed HTTP 503, body b'busy\\n'",
+      "http_status": 503,
+      "missing_denominators": [
+        "bog_v8_2_rows_per_second",
+        "bog_v8_2_allocated_bytes"
+      ],
+      "receipt_count": 16,
+      "responder": "bog_v8_2",
+      "route": "/ingest",
+      "total_batches": 2048
+    },
+    "seconds": 11.1,
+    "status": "infra_error"
+  }
+}

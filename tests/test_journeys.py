@@ -84,6 +84,27 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(journeys.summarize(self.run_ids(["bog/0.1/O1/J1"])), (0, ""))
         self.assertEqual(journeys.summarize([])[0], 2)
 
+    def test_bog83_j1_diagnostic_survives_sibling_rejection(self):
+        retained = ROOT / "infrastructure" / "evidence" / "bog-8.3-o1-7124587b" / "result.json"
+        record = json.loads(retained.read_text())
+        j1 = record["journey"]
+        j2 = {"name": "bog/8.3/O1/J2", "status": "rejected",
+              "diagnostic": "expected recent /query round-trip p95 at most 1ms; observed 29.862ms"}
+        work = Path(self.tmp.name)
+        with patch.dict(os.environ, {"SLIPWAY_PARAM_JOURNEYS": f"{j1['name']},{j2['name']}"}), \
+             patch.object(verify, "build", return_value=self.binary), \
+             patch.object(journeys, "run_journeys", return_value=[j1, j2]), \
+             redirect_stdout(io.StringIO()):
+            code = journeys.main(work, work, record["tested_sha"], verify)
+            self.assertEqual(code, 1)
+            rejection = (work / "rejection").read_text()
+            verify.publish_result(work, code, rejection, record["tested_sha"], record["tested_sha"], "journeys")
+        self.assertIn(f"{j1['name']}: {j1['diagnostic']}", rejection[:597])
+        self.assertIn(f"{j2['name']}: {j2['diagnostic']}", rejection)
+        result = json.loads((work / "artifacts" / "result.json").read_text())
+        self.assertEqual(result["suites"], [j1, j2])
+        self.assertEqual((result["status"], result["exit_code"]), ("rejected", 1))
+
     def test_bog83_buffered_refusal_attributes_the_response(self):
         journey_id = "bog/8.3/O1/J1"
         frozen = ROOT / "journeys" / "8.3"

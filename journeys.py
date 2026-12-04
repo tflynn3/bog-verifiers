@@ -214,9 +214,14 @@ def summarize(results):
     failed = [r for r in results if r["status"] == "rejected"]
     broken = [r for r in results if r["status"] == "infra_error"]
     if failed:
-        parts = [f"{r['name']}: {r['diagnostic']}" for r in failed]
-        if broken:
-            parts.append(f"{len(broken)} journey(s) could not run: " + ", ".join(r["name"] for r in broken))
+        # The conductor keeps only the first 600 characters of the rejection.
+        # Preserve J1's diagnostic before sibling diagnostics.
+        detailed = [r for r in failed + broken if r["name"] == bog83_j1.JOURNEY]
+        detailed.extend(r for r in failed if r["name"] != bog83_j1.JOURNEY)
+        parts = [f"{r['name']}: {r['diagnostic']}" for r in detailed]
+        other_broken = [r["name"] for r in broken if r["name"] != bog83_j1.JOURNEY]
+        if other_broken:
+            parts.append(f"{len(other_broken)} journey(s) could not run: " + ", ".join(other_broken))
         return 1, "; ".join(parts)
     if broken:
         return 2, "; ".join(f"{r['name']}: {r['diagnostic']}" for r in broken)

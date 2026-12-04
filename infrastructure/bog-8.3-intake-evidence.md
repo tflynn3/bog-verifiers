@@ -56,3 +56,21 @@ It returned HTTP 503 `busy\n` on J1 batch index 0 with Content-Length
 128301 and 17 complete receipts out of 2048. J1 was comparator-blocked and
 both v8.2 denominators were missing. That run predates the host and fixture
 evidence and retained no qualifying J3 rate and receipt breakdown.
+
+For candidate `7124587b6d45c505f60f9daf043c81da8b4eafc0`, WorkflowRun
+`fa0387f8-61c0-468b-a2c5-93083c493d4d` retained the
+[Job log](evidence/bog-8.3-o1-7124587b/job.log). The
+[J1 result](evidence/bog-8.3-o1-7124587b/result.json) extracts the J1 suite from
+that log's `BOG_RESULT` and joins it to the verifier image digest recorded by
+the WorkflowRun and pod.
+
+The clean pinned v8.2.0 comparator returned HTTP 503 with body `busy\n` on
+zero-based batch index 2, a 128,772-byte POST to `/ingest`. It completed 16 of
+2,048 batch receipts. VictoriaLogs completed 2,048 of 2,048 and candidate
+intake never started. J1 was comparator-blocked with both the v8.2 intake rate
+and allocated-byte denominator unavailable. This response identifies the
+admission stage, where the handler-slot and byte-reservation guards return
+the same response. J2 independently rejected at 29.862 ms recent-query p95
+against the 1 ms limit, so the overall run exited 1. Mixed rejection summaries
+now put J1's diagnostic first so it reaches the conductor's stored
+diagnostic. The complete suite records remain in `BOG_RESULT`.
