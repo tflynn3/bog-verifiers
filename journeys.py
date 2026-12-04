@@ -8,8 +8,9 @@ journey passes, 1 when the observed behavior differs from the journey's spec (pr
 that names the expected and observed behavior), and any other status for a harness problem.
 
 The release's journeys are frozen with the release: they are written once at G1 and the verifier
-image digest is pinned for the release. Builders never see these scripts. A failure reports only
-the journey ID and the script's one-line expected/observed message.
+image digest is pinned for the release. Builders never see these scripts. A failure reports
+the journey ID and the script's one-line expected/observed message, with responder
+evidence for Bog 8.3 buffered intake refusals.
 """
 
 import json
@@ -20,6 +21,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+from infrastructure import bog83_j1
 
 HERE = Path(__file__).resolve().parent
 JOURNEY_DIR = Path(os.environ.get("BOG_JOURNEYS_DIR", str(HERE / "journeys")))
@@ -108,6 +111,15 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:
         command = [sys.executable, "-B"]
+        extra = {}
+        if journey_id == bog83_j1.JOURNEY:
+            executables = extra["executables"] = {}
+            try:
+                bog83_j1.identify(script, binary, executables)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                return {"name": journey_id, "status": "infra_error", **extra,
+                        "diagnostic": f"J1 executable provisioning: {exc}"}
+            command.append(str(HERE / "infrastructure" / "bog83_j1.py"))
         if journey_id in JOURNAL_STAT_REPAIR:
             command.append(str(HERE / "journeys" / "repairs" / "journal_stat.py"))
         command.extend([str(script), "--bog", str(binary), "--workdir", tmp,
@@ -120,16 +132,32 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         except subprocess.TimeoutExpired:
             return {"name": journey_id, "status": "infra_error",
                     "diagnostic": f"journey timed out after {timeout}s",
-                    "seconds": round(time.monotonic() - started, 1)}
+                    "seconds": round(time.monotonic() - started, 1), **extra}
         seconds = round(time.monotonic() - started, 1)
         message = last_line(proc.stdout) or last_line(proc.stderr)
         if proc.returncode == 0:
-            return {"name": journey_id, "status": "passed", "seconds": seconds}
+            return {"name": journey_id, "status": "passed", "seconds": seconds, **extra}
         if proc.returncode == 1:
-            return {"name": journey_id, "status": "rejected", "seconds": seconds,
-                    "diagnostic": message or "journey failed without an expected/observed message"}
+            result = {"name": journey_id, "status": "rejected", "seconds": seconds, **extra,
+                      "diagnostic": message or "journey failed without an expected/observed message"}
+            refusal = bog83_j1.refusal_from(proc, executables) if journey_id == bog83_j1.JOURNEY else None
+            if refusal:
+                binary_info = refusal["executable"]
+                blocked = binary_info["role"] == "comparator"
+                classification = "comparator-blocked" if blocked else "candidate-failure"
+                missing = ", ".join(refusal["missing_denominators"]) or "none"
+                stage = refusal["admission_stage"] or "unknown"
+                result.update(status="infra_error" if blocked else "rejected",
+                              classification=classification, refusal=refusal,
+                              diagnostic=f"{classification}: {refusal['responder']} "
+                              f"revision={binary_info['git_revision']} sha256={binary_info['sha256']}; "
+                              f"{message}; batch_index={refusal['batch_index']} "
+                              f"Content-Length={refusal['content_length']} stage={stage}; "
+                              f"receipts={refusal['receipt_count']}/{refusal['total_batches']}; "
+                              f"missing denominators={missing}")
+            return result
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
-                "diagnostic": f"journey harness exited {proc.returncode}: {message}"}
+                "diagnostic": f"journey harness exited {proc.returncode}: {message}", **extra}
 
 
 def run_journeys(ids, registry, binary, corpus=CORPUS_DIR, timeout=DEFAULT_TIMEOUT, directory=None, *, work=None):

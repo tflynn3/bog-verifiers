@@ -189,6 +189,7 @@ RUN machine_id=22222222222222222222222222222222 \
 RUN mkdir -p /verifier/gocache && GOCACHE=/verifier/gocache go build -trimpath std \
     && chown -R 65532:65532 /verifier/gocache
 COPY verify.sh verify.py journeys.py /verifier/
+COPY infrastructure/bog83_j1.py /verifier/infrastructure/
 COPY journeys/ /verifier/journeys/
 COPY --from=bog-v02 /bog-v0.2.0 /verifier/bog-v0.2.0
 COPY --from=bog-v123 /bog-v1.23.0 /verifier/bog-v1.23.0

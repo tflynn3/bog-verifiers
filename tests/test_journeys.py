@@ -84,6 +84,49 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(journeys.summarize(self.run_ids(["bog/0.1/O1/J1"])), (0, ""))
         self.assertEqual(journeys.summarize([])[0], 2)
 
+    def test_bog83_buffered_refusal_attributes_the_response(self):
+        journey_id = "bog/8.3/O1/J1"
+        frozen = ROOT / "journeys" / "8.3"
+        for dependency in ("contract.py", "fixture.py"):
+            (self.dir / "0.1" / dependency).symlink_to(frozen / dependency)
+        probe = self.dir / "0.1" / "refusal.py"
+        probe.write_text("""import sys
+import time
+from contract import Bog, Client, JourneyFailed, http_intake
+
+def exchange(self, method, path, deadline, payload):
+    self.started = time.monotonic_ns()
+    if payload == b'keep':
+        return 204, b'', self.started, 0
+    return 503, b'busy\\n', self.started, 0
+
+Client.exchange = exchange
+try:
+    server = Bog('/unused', '.', name=SERVER_NAME)
+    http_intake(server, [b'keep', b'refused'], 1, time.monotonic() + 3, http=1, intake=1)
+except JourneyFailed as exc:
+    print(exc)
+    sys.exit(1)
+""")
+        source = probe.read_text()
+        for name, role, responder, expected_exit in (
+            ("v8.2", "comparator", "bog_v8_2", 2),
+            ("data", "candidate", "candidate", 1),
+        ):
+            with self.subTest(responder=responder):
+                probe.write_text(source.replace("SERVER_NAME", repr(name)))
+                identity = {"role": role, "git_revision": "f" * 40, "sha256": "a" * 64}
+                with patch.object(journeys.bog83_j1, "identify",
+                                  side_effect=lambda script, binary, evidence: evidence.update({responder: identity})):
+                    result = journeys.run_journey(journey_id, probe, self.binary, self.dir, 3)
+                self.assertEqual(journeys.summarize([result])[0], expected_exit, result)
+                refusal = result["refusal"]
+                self.assertEqual(refusal["executable"], identity)
+                self.assertEqual((refusal["batch_index"], refusal["content_length"]), (1, 7))
+                self.assertEqual((refusal["receipt_count"], refusal["total_batches"]), (1, 2))
+                self.assertEqual(refusal["http_status"], 503)
+                self.assertEqual(bool(refusal["missing_denominators"]), role == "comparator")
+
     def test_retained_events_repair_executes_from_registry(self):
         journey_id = "bog/2.2/O3/J1"
         package = Path(self.tmp.name) / "verifier"
