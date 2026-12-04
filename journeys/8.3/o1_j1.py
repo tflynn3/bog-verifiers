@@ -9,35 +9,39 @@ from fixture import Synthetic, midnight
 from observation import BufferedTail, Queries, memory_cap, report_tail, stay_connected_until
 
 WRITERS = 32
+BASELINE_WRITERS = 16
 BATCH = 1000
 BATCHES = WRITERS * 64
 ROWS = BATCHES * BATCH
 HTTP = 3
 
 
-def replay(server, fixture, batches, deadline, *, peer=False, candidate=False):
+def replay(server, fixture, batches, deadline, *, peer=False, candidate=False, writers=WRITERS):
     with running(server, deadline, HTTP, peer=peer), Client(server, HTTP) as client:
         cap = memory_cap(server, 256) if candidate else nullcontext()
         with cap:
             if peer:
-                start, last = http_intake(server, batches, WRITERS, deadline, http=HTTP, intake=12, peer=True)
+                start, last = http_intake(server, batches, writers, deadline, http=HTTP, intake=12, peer=True)
                 wait_count(client, VL_COUNT, ROWS, min(deadline, last / NS + 12))
                 return ROWS * NS / (last - start), None
 
             acks = [0] * BATCHES
+            intake_limit = 12 if candidate else 25
             with BufferedTail(server, fixture, ROWS) as tail, \
                     Queries(server, fixture, http=HTTP, deadline=deadline, retry=True) as queries:
                 def on_ack(b, ack):
                     acks[b] = ack
-                    if b // WRITERS % 8 == 0:
+                    if b // writers % 8 == 0:
                         queries.schedule(b, ack, b * BATCH)
 
-                start, last = http_intake(server, batches, WRITERS, deadline, http=HTTP, intake=12, on_ack=on_ack)
+                start, last = http_intake(server, batches, writers, deadline, http=HTTP, intake=intake_limit, on_ack=on_ack)
                 stay_connected_until(tail, last / NS + 1)
                 tail.close()
-                queries.report(WRITERS * 8, qualify=candidate, first_wave=WRITERS if candidate else None)
                 if candidate:
+                    queries.report(WRITERS * 8, qualify=True, first_wave=WRITERS)
                     report_tail(tail, acks, 0, BATCH, last + NS, every=WRITERS)
+                else:
+                    queries.report(len(queries.jobs) // 2, qualify=False)
             wait_count(client, CHECKPOINT, ROWS, min(deadline, last / NS + 12))
             action = "du -s -B1 to complete within the journey deadline"
             try:
@@ -57,7 +61,9 @@ def journey(args, bog: Bog):
     expect(size < 350 * 1024**2, "prebuilt NDJSON under 350 MiB", f"{size} bytes")
     deadline = args.deadline - 6
     peer_rate, _ = replay(peer, fixture, batches, deadline, peer=True)
-    prior_rate, prior_size = replay(baseline, fixture, batches, deadline)
+    # Bog v8.2.0 caps concurrent ingest admission at 16 writers; run the baseline
+    # at its shipped concurrency limit while the 8.3 candidate runs at 32 writers.
+    prior_rate, prior_size = replay(baseline, fixture, batches, deadline, writers=BASELINE_WRITERS)
     rate, allocated = replay(bog, fixture, batches, deadline, candidate=True)
     expect(rate >= peer_rate and rate >= 1.5 * prior_rate,
            "candidate rate at least VictoriaLogs and 1.5x Bog v8.2.0",

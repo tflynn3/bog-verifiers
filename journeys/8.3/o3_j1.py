@@ -19,7 +19,7 @@ from contract import (CHECKPOINT, NS, VL_COUNT, Bog, Client, JourneyFailed, deco
                       running, victoria, wait_count)
 from fixture import DAY, midnight, stamp
 from o1_j3 import BATCH, FIXTURE, ROWS, batches
-from observation import Tail, report_tail
+from observation import BufferedTail, Tail, report_tail, stay_connected_until
 
 WRITERS = 32
 HTTP = 3
@@ -209,7 +209,8 @@ def candidate(server, fixture, deadline):
     acks = [0] * BATCHES
     probes = {"/query": [], "/events": []}
     with running(server, deadline, HTTP), Client(server, HTTP) as client, \
-            tail_observer(server, fixture) as (pipe, receive), ThreadPoolExecutor(max_workers=4) as readers:
+            BufferedTail(server, fixture, ROWS, fixture_path=FIXTURE) as tail, \
+            ThreadPoolExecutor(max_workers=4) as readers:
         def acknowledge(batch, ack):
             acks[batch] = ack
             if batch // WRITERS % 8 == 0:
@@ -218,9 +219,10 @@ def candidate(server, fixture, deadline):
 
         start, last = http_intake(server, fixture.payloads, WRITERS, deadline,
                                   http=HTTP, intake=12, on_ack=acknowledge)
+        stay_connected_until(tail, last / NS + 1)
+        tail.close()
+        report_tail(tail, acks, 0, BATCH, last + NS, every=WRITERS)
         size = allocated_at(server, client, CHECKPOINT, last, deadline)
-        pipe.send((acks, last))
-        receive(deadline, "complete /tail validation")
         score_probes(probes, acks, start, last)
     return ROWS * NS / (last - start), size
 

@@ -114,12 +114,14 @@ class Tail:
         self.received[i] = arrived
 
 class BufferedTail:
-    def __init__(self, server, fixture, count):
+    def __init__(self, server, fixture, count, *, fixture_path=None):
         self.output = server.log_path.with_suffix(".tail-times")
         self.stderr = server.log_path.with_suffix(".tail-errors")
         self.count = count
         self.command = [str(bundled("bog-83-tail")), server.base + "/tail", str(fixture.epoch),
                         str(count), str(self.output)]
+        if fixture_path is not None:
+            self.command.append(str(fixture_path))
         self.received = None
 
     def __enter__(self):
