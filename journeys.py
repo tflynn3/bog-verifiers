@@ -31,7 +31,7 @@ JOURNEY_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}/[0-9]+[.][0-9]+/O[0-9]+/J[0-9]+$
 DEFAULT_TIMEOUT = int(os.environ.get("SLIPWAY_PARAM_JOURNEY_TIMEOUT", "180"))
 MESSAGE_LIMIT = 400
 JOURNAL_STAT_REPAIR = {"bog/4.3/O1/J2", "bog/4.3/O1/J3"}
-BOG83_EXT4_JOURNEYS = {"bog/8.3/O1/J3", "bog/8.3/O3/J1"}
+BOG83_EXT4_JOURNEYS = {bog83_j1.J3, "bog/8.3/O3/J1"}
 BOG83_HOST_PARAM = "SLIPWAY_PARAM_BOG83_HOST"
 BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
 BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
@@ -99,42 +99,73 @@ def bog83_ext4_workspace(work=None):
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     host = os.environ.get(BOG83_HOST_PARAM) or "bog-linux-01"
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
+    observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
+    configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
+    extra = {"host": host} if observed else {}
     try:
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
-                     tempfile.TemporaryDirectory(prefix="bog-journey-"))
+                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else None))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                   f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                   f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount"
                   if local_ext4 else "")
-        return {"name": journey_id, "status": "infra_error",
+        return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:
         command = [sys.executable, "-B"]
-        extra = {}
-        if journey_id == bog83_j1.JOURNEY:
+        if observed:
+            procs = os.environ.get("SLIPWAY_PARAM_BOG83_GOMAXPROCS") or os.environ.get("GOMAXPROCS")
+            extra["environment"] = bog83_j1.environment(host, Path(tmp), procs)
             executables = extra["executables"] = {}
-            try:
-                bog83_j1.identify(script, binary, executables)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                return {"name": journey_id, "status": "infra_error", **extra,
-                        "diagnostic": f"J1 executable provisioning: {exc}"}
+            if journey_id == bog83_j1.JOURNEY:
+                try:
+                    bog83_j1.identify(script, binary, executables)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    return {"name": journey_id, "status": "infra_error", **extra,
+                            "diagnostic": f"J1 executable provisioning: {exc}"}
+            else:
+                bog83_j1.identify_j3(Path(binary), executables)
             command.append(str(HERE / "infrastructure" / "bog83_j1.py"))
         if journey_id in JOURNAL_STAT_REPAIR:
             command.append(str(HERE / "journeys" / "repairs" / "journal_stat.py"))
         command.extend([str(script), "--bog", str(binary), "--workdir", tmp,
                         "--corpus", str(corpus), "--journey", journey_id])
-        env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp}) if local_ext4 else None
+        env = None
+        if local_ext4 or (observed and configured):
+            env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
+        if observed and procs:
+            env = dict(os.environ if env is None else env, GOMAXPROCS=procs)
         started = time.monotonic()
         try:
             proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   timeout=timeout, cwd=tmp, env=env)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if observed:
+                extra["intake"] = bog83_j1.phases(exc.stderr, journey_id)
             return {"name": journey_id, "status": "infra_error",
                     "diagnostic": f"journey timed out after {timeout}s",
                     "seconds": round(time.monotonic() - started, 1), **extra}
         seconds = round(time.monotonic() - started, 1)
         message = last_line(proc.stdout) or last_line(proc.stderr)
+        if observed:
+            extra["intake"] = bog83_j1.phases(proc.stderr, journey_id)
+        if journey_id == bog83_j1.J3:
+            extra["frozen_exit_code"] = proc.returncode
+            if proc.returncode == 0 and any(
+                    phase["rows_per_second"] is None or phase["receipt_count"] != phase["total_batches"]
+                    for phase in extra["intake"].values()):
+                return {"name": journey_id, "status": "infra_error", "seconds": seconds, **extra,
+                        "diagnostic": "J3 passed without complete rate and receipt evidence"}
+            mount = extra["environment"]["mount"] or {}
+            rate = extra["intake"]["candidate"].get("rows_per_second")
+            if host == "bog-linux-01" and mount.get("fstype") == "ext4":
+                # The required ext4 qualification adds the floor to frozen parity.
+                if proc.returncode == 0 and rate is not None and rate < 2_200_000:
+                    return {"name": journey_id, "status": "rejected", "seconds": seconds, **extra,
+                            "diagnostic": f"ext4 qualification requires 2200000 rows/s; observed {rate:.0f}"}
+            elif host == "bog-linux-01":
+                extra["qualification"] = "unqualified-filesystem"
         if proc.returncode == 0:
             return {"name": journey_id, "status": "passed", "seconds": seconds, **extra}
         if proc.returncode == 1:
@@ -239,7 +270,8 @@ def main(source, work, sha, verify):
     (work / "stage").write_text(f"journeys ({len(ids)})")
     results = run_journeys(ids, registry, binary, work=work)
     for entry in results:
-        print(f"JOURNEY {entry['name']} {entry['status']} {entry.get('seconds', 0)}s {entry.get('diagnostic', '')}")
+        host = f" {entry['host']}" if "host" in entry else ""
+        print(f"JOURNEY {entry['name']}{host} {entry['status']} {entry.get('seconds', 0)}s {entry.get('diagnostic', '')}")
     result["suites"] = results
     code, reason = summarize(results)
     if code == 0:

@@ -127,6 +127,29 @@ except JourneyFailed as exc:
                 self.assertEqual(refusal["http_status"], 503)
                 self.assertEqual(bool(refusal["missing_denominators"]), role == "comparator")
 
+    def test_bog83_j3_retains_rates_and_receipts_for_each_host(self):
+        metrics = {"candidate": 2_100_000, "victoria": 1_700_000, "sqlite": 800_000}
+        stderr = "".join(journeys.bog83_j1.PHASE + json.dumps(
+            dict(responder=name, rows_per_second=rate, receipt_count=1000, total_batches=1000)) + "\n"
+            for name, rate in metrics.items())
+        probe = self.dir / "0.1" / "pass.py"
+        for host, filesystem, verdict in (("bog-linux-01", "ext4", "rejected"),
+                                          ("gcp-us-central1", "xfs", "passed")):
+            with self.subTest(host=host), patch.dict(os.environ, {
+                "SLIPWAY_PARAM_BOG83_HOST": host, "SLIPWAY_PARAM_BOG83_WORKDIR": self.tmp.name,
+                "SLIPWAY_PARAM_BOG83_GOMAXPROCS": "4",
+            }), patch.object(journeys, "bog83_ext4_workspace",
+                             side_effect=lambda work: tempfile.TemporaryDirectory(dir=self.tmp.name)), \
+                    patch.object(journeys.bog83_j1, "identify_j3"), \
+                    patch.object(journeys.bog83_j1, "environment", return_value={"mount": {"fstype": filesystem}}), \
+                    patch.object(journeys.subprocess, "run", return_value=types.SimpleNamespace(
+                        stdout="", stderr=stderr, returncode=0)) as child:
+                result = journeys.run_journey(journeys.bog83_j1.J3, probe, self.binary, self.dir, 3)
+            self.assertEqual((result["host"], result["status"], result["frozen_exit_code"]), (host, verdict, 0))
+            self.assertEqual({name: phase["rows_per_second"] for name, phase in result["intake"].items()}, metrics)
+            self.assertTrue(all(phase["receipt_count"] == 1000 for phase in result["intake"].values()))
+            self.assertEqual(child.call_args.kwargs["env"]["GOMAXPROCS"], "4")
+
     def test_retained_events_repair_executes_from_registry(self):
         journey_id = "bog/2.2/O3/J1"
         package = Path(self.tmp.name) / "verifier"
