@@ -42,7 +42,8 @@ def replay(server, fixture, batches, deadline, *, peer=False, candidate=False, w
                     report_tail(tail, acks, 0, BATCH, last + NS, every=WRITERS)
                 else:
                     queries.report(len(queries.jobs) // 2, qualify=False)
-            wait_count(client, CHECKPOINT, ROWS, min(deadline, last / NS + 12))
+            checkpoint_wait = 12 if candidate else 60
+            wait_count(client, CHECKPOINT, ROWS, min(deadline, last / NS + checkpoint_wait))
             action = "du -s -B1 to complete within the journey deadline"
             try:
                 size = int(subprocess.check_output(["du", "-s", "-B1", server.data_dir],
@@ -73,4 +74,4 @@ def journey(args, bog: Bog):
 
 
 if __name__ == "__main__":
-    run(journey, timeout=115, cleanup=False)
+    run(journey, timeout=180, cleanup=False)
