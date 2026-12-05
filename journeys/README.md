@@ -162,8 +162,9 @@ and exits with status 2.
 Run the runtime check while the verifier Pod is running. It checks the
 owned Pod for Guaranteed QoS and runs the frozen CPU qualification inside
 the verifier container. It also creates a private directory on the effective
-ext4 workspace and checks the ClickHouse version or density bundle readability
-when required, without starting a benchmark.
+ext4 workspace and checks the ClickHouse version or verifies the density
+bundle checksums when required, without starting a benchmark. A combined O2
+Job can report both CPU qualification and density bundle failures in one check.
 
 For installations using the Slipway controller, the
 [Slipway controller patch](../infrastructure/slipway-bog-8.4-o4-job.patch)

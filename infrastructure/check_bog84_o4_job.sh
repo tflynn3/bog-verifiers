@@ -38,6 +38,14 @@ journey_params='
         | map(select(. != null and . != "")) | first // "";
     def journeys($env):
         param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
+    def density_mounted($verify; $density):
+        if $density == "" or $density == "/fixtures/density" then
+            any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
+                .mountPath == "/fixtures/density" and .readOnly == true and .subPathExpr == null)
+        else
+            any($verify.volumeMounts[]?; .mountPath as $mount |
+                $density == $mount or ($density | startswith($mount + "/")))
+        end;
 '
 kube() {
     kubectl --request-timeout=5s "$@"
@@ -48,12 +56,13 @@ if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
     exit 2
 fi
-if ! "$manifest" && ! kube get node bog-linux-01 -o json | jq -e '
+if ! "$manifest" && ! kube get nodes -l kubernetes.io/hostname=bog-linux-01 -o json | jq -e '
     def millicpu:
         if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
-    .metadata.labels["kubernetes.io/hostname"] == "bog-linux-01" and
-    .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True") and
-    ((.status.allocatable.cpu // "0") | millicpu >= 4000)
+    [.items[] | select(
+        .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True") and
+        ((.status.allocatable.cpu // "0") | millicpu >= 4000)
+    )] | length > 0
 ' >/dev/null; then
     echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=bog-linux-01 with at least four allocatable CPUs" >&2
     failed=1
@@ -177,15 +186,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
-    (if ($ids | index("bog/8.4/O2/J3")) then
-        if $density == "" or $density == "/fixtures/density" then
-            any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
-                .mountPath == "/fixtures/density" and .readOnly == true)
-        else
-            any($verify.volumeMounts[]?; .mountPath as $mount |
-                $density == $mount or ($density | startswith($mount + "/")))
-        end
-     else true end) and
+    (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
         (if $clickhouse == "/bog-tools/clickhouse" then
@@ -207,6 +208,13 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         location=$job
     fi
     echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    printf '%s\n' "$job_spec" | jq -r "$journey_params"'
+        .spec.template.spec.containers[] | select(.name == "verify") |
+        . as $verify | params as $env | param($env; "BOG84_DENSITY") as $density |
+        select((journeys($env) | index("bog/8.4/O2/J3")) and
+            (density_mounted($verify; $density) | not)) |
+        "O2/J3 requires the density bundle at \(if $density == "" then "/fixtures/density" else $density end). For the default path mount the bog-84-workload density subdirectory read-only."
+    ' >&2
     if "$standalone"; then
         echo "Check the strategic merge patch on the Job manifest before creation." >&2
     else
@@ -237,7 +245,7 @@ if "$runtime"; then
         echo "Expected one running Guaranteed verifier pod owned by Job $namespace/$job" >&2
         exit 2
     }
-    kube -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
+    kubectl --request-timeout=15s -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
 import os
 import re
 import subprocess
@@ -250,16 +258,29 @@ from bench import FIXTURES, bundled, cpus, tool
 from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_O4_WORKLOAD_ENV, BOG84_RAW_SEARCH, BOG84_WORKDIR_PARAM,
                       bog84_density_bundle, bog84_intake_root)
 
-cpus()
 if os.getuid() != 65532:
     raise RuntimeError("expected verifier UID 65532")
+requested = os.environ.get("SLIPWAY_PARAM_JOURNEYS") or os.environ["KSLIP_PARAM_JOURNEYS"]
+ids = {value.strip() for value in requested.split(",")}
+errors = []
+try:
+    cpus()
+except (OSError, RuntimeError, ValueError) as exc:
+    errors.append(str(exc))
+if BOG84_DENSITY in ids:
+    try:
+        root = bog84_density_bundle(os.environ)
+        subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=root, timeout=6, check=True)
+        print(f"O2/J3 density bundle checksums verified at {root}")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        errors.append(f"O2/J3 density bundle: {exc}")
+if errors:
+    sys.exit("\n".join(errors))
 configured = (os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
               or os.environ[BOG84_O4_WORKLOAD_ENV])
 work = bog84_intake_root(configured, None, managed=True)
 with tempfile.TemporaryDirectory(prefix="bog-journey-", dir=work):
     print(f"Verifier UID 65532 can create a private workspace on ext4 at {work}")
-requested = os.environ.get("SLIPWAY_PARAM_JOURNEYS") or os.environ["KSLIP_PARAM_JOURNEYS"]
-ids = {value.strip() for value in requested.split(",")}
 if BOG84_INTAKE in ids:
     bundled("bog-v8.3.0")
     tool("sqlite3")
@@ -272,8 +293,6 @@ if ids & {BOG84_INTAKE, "bog/8.4/O4/J1"}:
                 raise RuntimeError(f"missing or unreadable {journey} fixture: {fixture}")
 if BOG84_DENSITY in ids:
     tool("victoria-logs-1.55.0")
-    root = bog84_density_bundle(os.environ)
-    print(f"O2/J3 density bundle is readable at {root}")
 if ids & {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}:
     bundled("bog-v8.3.0")
     for name in ("victoria-logs-1.55.0", "sqlite3", "zstd", "rg"):

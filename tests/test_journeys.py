@@ -302,6 +302,7 @@ class JourneysTest(unittest.TestCase):
         failed = subprocess.run([checker, "--manifest", str(source)], capture_output=True, text=True, timeout=5)
         self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
         self.assertIn("cpuRequest=100m cpuLimit=1", failed.stderr)
+        self.assertIn("O2/J3 requires the density bundle at /fixtures/density", failed.stderr)
         proc = subprocess.run(
             [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
         )
@@ -332,8 +333,11 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
-        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
-        self.check_bog84_density_launch(job_env=job_env)
+        cpu_limit = int(result["resources"]["limits"]["cpu"])
+        self.check_bog84_workload_setup(((str(cpu_limit * 100000), cpu_limit),),
+                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
+        density_mount, = (mount for mount in result["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
+        self.check_bog84_density_launch(job_env=job_env, bundle_subpath=density_mount["subPath"])
 
         result["volumeMounts"] = [mount for mount in result["volumeMounts"]
                                   if mount["mountPath"] != "/fixtures/density"]
@@ -341,6 +345,8 @@ class JourneysTest(unittest.TestCase):
         missing_density = subprocess.run([checker, "--manifest", str(source)],
                                          capture_output=True, text=True, timeout=5)
         self.assertEqual(missing_density.returncode, 2, missing_density.stdout + missing_density.stderr)
+        self.assertIn("cpuRequest=4 cpuLimit=4", missing_density.stderr)
+        self.assertIn("O2/J3 requires the density bundle at /fixtures/density", missing_density.stderr)
 
         for journey_id, parameter, path, expected_mounts in (
             (journeys.BOG84_RAW_SEARCH, "BOG84_CLICKHOUSE", "/custom/clickhouse", {"/bog-workload", "/custom"}),
@@ -401,7 +407,7 @@ class JourneysTest(unittest.TestCase):
         kubectl.write_text(dedent("""\
             #!/bin/sh
             case " $* " in
-                *" get node "*) printf '%s' '{"metadata":{"labels":{"kubernetes.io/hostname":"bog-linux-01"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}' ;;
+                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"}}' ;;
                 *" get job "*) cat "$JOB_SPEC" ;;
                 *) echo "unexpected kubectl call: $*" >&2; exit 1 ;;
@@ -432,9 +438,12 @@ class JourneysTest(unittest.TestCase):
             #!/bin/sh
             printf '%s\\n' "$*" >> "$KUBE_CALLS"
             case " $* " in
-                *" get node "*)
-                    [ "$KUBE_WORKER" != absent ] || exit 1
-                    printf '{"metadata":{"labels":{"kubernetes.io/hostname":"%s"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}\\n' "$KUBE_WORKER"
+                *" get nodes "*)
+                    case "$KUBE_WORKER" in
+                        absent) exit 1 ;;
+                        wrong-hostname-label) printf '%s' '{"items":[]}' ;;
+                        *) printf '%s' '{"items":[{"metadata":{"name":"worker-27"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4000m"}}}]}' ;;
+                    esac
                     ;;
                 *" get pvc "*) printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM" ;;
                 *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
@@ -724,10 +733,10 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
         self.check_bog84_density_launch()
 
-    def check_bog84_density_launch(self, *, job_env=None):
+    def check_bog84_density_launch(self, *, job_env=None, bundle_subpath="density"):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
-        bundle = Path(self.tmp.name) / "density"
+        bundle = Path(self.tmp.name) / bundle_subpath
         bundle.mkdir()
         meta = bundle / "density.json"
         meta.write_text(json.dumps({"cold": 0, "hot": 1999743, "clp_version": "smoke"}))
