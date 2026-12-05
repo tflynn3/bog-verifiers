@@ -10,6 +10,7 @@ prepare=
 source_namespace=
 workflow_step=
 retry_preflight=
+storage=false
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -43,7 +44,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -53,6 +54,7 @@ case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
+    --storage-o1) storage=true; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
 retry_namespace=
@@ -76,6 +78,9 @@ if [ -n "$prepare" ]; then
 fi
 failed=0
 selection=${retry_preflight:-$prepare}
+if "$storage"; then
+    selection=o1
+fi
 worker=bog-linux-01
 worker_override=
 case "$selection" in
@@ -100,6 +105,28 @@ if [ -n "$worker_override" ]; then
         echo "The worker override must be a valid Kubernetes hostname label for a standalone retry" >&2
         exit 2
     fi
+fi
+
+if "$storage"; then
+    case "$namespace" in
+        ''|*[!a-z0-9-]*|-*|*-) namespace= ;;
+    esac
+    [ -n "$namespace" ] && [ "${#namespace}" -le 63 ] || {
+        echo "Specify a valid Kubernetes namespace for the O1 workload claim" >&2
+        exit 2
+    }
+    infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    objects=$(kubectl patch --local --type=merge -f "$infra/bog-8.4-o4-storage.yaml" -p '{}' -o json) || exit 2
+    printf '%s\n' "$objects" | jq -es --arg namespace "$namespace" --arg worker "$worker" '
+        {apiVersion: "v1", kind: "List", items: map(
+            if .kind == "PersistentVolume" then
+                .spec.claimRef.namespace = $namespace |
+                (.spec.nodeAffinity.required.nodeSelectorTerms[].matchExpressions[] |
+                    select(.key == "kubernetes.io/hostname")).values = [$worker]
+            else .metadata.namespace = $namespace end
+        )}
+    ' || exit 2
+    exit 0
 fi
 # The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
 journey_params='
@@ -215,6 +242,9 @@ if ! "$manifest" && ! {
     printf '%s\n' "$claim" | jq -es 'length == 1 and .[0].status.phase == "Bound"' >/dev/null
 }; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
+    if [ "$selection" = o1 ]; then
+        echo "Render the local PV and claim for the qualified worker with $0 --storage-o1 $namespace" >&2
+    fi
     failed=1
 fi
 

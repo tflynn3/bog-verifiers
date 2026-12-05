@@ -122,12 +122,17 @@ cluster when the original endpoint uses source-cluster DNS. The retry keeps the
 original verifier image digest, journey selection, branch, and commit. If the
 image is only available in the source cluster, publish it to a registry the
 destination can pull from and set `BOG84_RETRY_IMAGE` to that mirror at the same
-digest. Bind the workload claim in the destination namespace.
+digest. Prepare the ext4 scratch on the destination worker, then render the
+local volume and claim for the destination namespace and hostname. For a
+destination with no existing `bog-84-workload` volume, apply the rendered
+manifest before running preflight.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
   BOG84_RETRY_IMAGE="registry.example/bog-verifier@$original_digest" \
   infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
+infrastructure/check_bog84_o4_job.sh --storage-o1 benchmarks > workload.json
+kubectl --kubeconfig /path/to/benchmark.kubeconfig apply -f workload.json
 KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
@@ -141,8 +146,8 @@ directory, and four-CPU configuration. On the worker, run
 UID 65532 can create private scratch on ext4 before submitting the prepared Job.
 If the qualified `bog-linux-01` host is registered under another Kubernetes
 hostname label, set `BOG84_O1_NODE` to that label for both preparation and
-preflight. Set the local PV's node affinity to the same label. This changes
-Kubernetes placement while keeping O1/J3's `bog-linux-01` benchmark profile.
+preflight, and when rendering storage. This changes Kubernetes placement while
+keeping O1/J3's `bog-linux-01` benchmark profile.
 
 ### Bog 8.4 O2 benchmark Jobs
 

@@ -343,8 +343,19 @@ class JourneysTest(unittest.TestCase):
         pod_request = base / "o1-pod-request.json"
         admitted_pod = base / "o1-admitted-pod.json"
         retry_file.write_text(portable.stdout)
-        destination_volume = self.bog84_local_volume()
-        destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        storage = subprocess.run([str(check), "--storage-o1", "benchmarks"], env=target_env,
+                                 check=True, capture_output=True, text=True, timeout=5)
+        [destination_volume, destination_claim] = json.loads(storage.stdout)["items"]
+        self.assertEqual(destination_volume["spec"]["local"]["path"], "/srv/bog-84-workload")
+        self.assertEqual(destination_volume["spec"]["claimRef"], destination_claim["metadata"])
+        self.assertEqual(destination_claim["metadata"], {
+            "namespace": target["metadata"]["namespace"],
+            "name": target_pod["volumes"][0]["persistentVolumeClaim"]["claimName"],
+        })
+        self.assertEqual(destination_claim["spec"]["volumeName"], destination_volume["metadata"]["name"])
+        affinity = destination_volume["spec"]["nodeAffinity"]["required"]
+        host_labels = affinity["nodeSelectorTerms"][0]["matchExpressions"][0]["values"]
+        self.assertEqual(host_labels, [worker])
         preflight = [str(check), "--preflight-o1", "benchmarks", str(retry_file)]
         destination_env = dict(target_env, RETRY_FILE=str(retry_file), ADMITTED_JOB=str(admitted_file),
                                POD_REQUEST=str(pod_request), ADMITTED_POD=str(admitted_pod),
@@ -352,13 +363,11 @@ class JourneysTest(unittest.TestCase):
         target["metadata"].update(name="bog84-o1-retry-test", uid="admitted-job-uid")
         admitted_file.write_text(json.dumps(target))
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": target_pod}))
-        wrong_worker = subprocess.run(preflight, env=destination_env,
+        host_labels[:] = ["bog-linux-01"]
+        wrong_worker = subprocess.run(preflight, env=dict(destination_env, WORKLOAD_PV=json.dumps(destination_volume)),
                                       capture_output=True, text=True, timeout=5)
         self.assertEqual(wrong_worker.returncode, 2, wrong_worker.stdout)
         self.assertIn(f"must bind local storage at /srv/bog-84-workload on {worker}", wrong_worker.stderr)
-        affinity = destination_volume["spec"]["nodeAffinity"]["required"]
-        affinity["nodeSelectorTerms"][0]["matchExpressions"][0]["values"] = [worker]
-        destination_env["WORKLOAD_PV"] = json.dumps(destination_volume)
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O1 retry admission", checked.stdout)
