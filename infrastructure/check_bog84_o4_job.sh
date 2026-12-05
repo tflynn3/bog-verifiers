@@ -148,7 +148,10 @@ same_retry_inputs() {
                 ))))
             } elif o4_selected(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
-                host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR
+                host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR,
+                directInputs: ($env | with_entries(select(.key | test(
+                    "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT|BOG84_(WORKDIR|HOST|CLICKHOUSE)|ARTIFACT_DIR))$"
+                ))))
             } else {} end)) | length == 2 and .[0] == .[1]
     ' >/dev/null
 }
@@ -307,6 +310,8 @@ if [ -n "$prepare" ]; then
                 [{name: ("KSLIP_PARAM_" + $key), value: $value},
                  {name: ("SLIPWAY_PARAM_" + $key), value: $value}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
+        # Let the scheduler place an O4 retry on the destination workload node.
+        if $prepare == "o4" then del(.spec.template.spec.nodeName) else . end |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
@@ -430,6 +435,7 @@ qualified_job() {
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
+    (if $prepare == "o4" then ($pod.nodeName // "") == "" else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and

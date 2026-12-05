@@ -455,7 +455,8 @@ class JourneysTest(unittest.TestCase):
             "metadata": {"name": "o4-old", "namespace": "kagent", "uid": "old-job",
                          "ownerReferences": [{"uid": "old-workflow"}]},
             "spec": {"selector": {"matchLabels": {"controller-uid": "old-job"}},
-                     "template": {"spec": {"restartPolicy": "Never", "containers": [verify_container],
+                     "template": {"spec": {"restartPolicy": "Never", "nodeName": "old-worker",
+                                           "containers": [verify_container],
                                            "initContainers": [init]}}},
         }
         source = Path(self.tmp.name) / "failed-o4.json"
@@ -499,6 +500,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(retry["metadata"], {"generateName": "bog84-o4-retry-", "namespace": "kagent", "labels": {}})
         self.assertNotIn("selector", retry["spec"])
         pod = json.loads(live.stdout)["spec"]["template"]["spec"]
+        self.assertNotIn("nodeName", pod)
         [container] = pod["containers"]
         self.assertEqual(container["image"], verify_container["image"])
         self.assertEqual(container["resources"], {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
@@ -582,6 +584,21 @@ class JourneysTest(unittest.TestCase):
                 self.assertIn("O4 retry Job admission must preserve the selected journeys", blocked.stderr)
                 self.assertFalse(pod_request.exists())
         admitted_job.write_text(json.dumps(retry))
+
+        for alias in ("SLIPWAY_CANDIDATE_COMMIT", "SLIPWAY_PARAM_JOURNEYS",
+                      "SLIPWAY_PARAM_BOG84_WORKDIR", "SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
+            with self.subTest(admission_removes_alias=alias):
+                verify_env = [entry for entry in container["env"] if entry["name"] != alias]
+                rejected = dict(pod_spec, containers=[dict(container, env=verify_env)])
+                admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": rejected}))
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("O4 retry Pod admission", blocked.stderr)
+
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": dict(pod_spec, nodeName="old-worker")}))
+        blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("O4 retry Pod admission", blocked.stderr)
 
         for field, value in (("volumeMounts", []), ("resources", original_resources)):
             with self.subTest(admission_removes=field):
