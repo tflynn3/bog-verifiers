@@ -8,6 +8,7 @@ standalone=false
 manifest=false
 prepare=
 source_namespace=
+workflow_step=
 retry_preflight=
 if [ "${1:-}" = --standalone ]; then
     standalone=true
@@ -16,6 +17,12 @@ fi
 if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
+fi
+if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone" && [ "$1" = --prepare-o1-run ]; then
+    source_namespace=$2
+    workflow_step=$4
+    [ -n "$workflow_step" ] || exit 2
+    set -- --prepare-o1 "$3"
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
@@ -32,7 +39,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 --prepare-o1-run NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -115,7 +122,11 @@ same_retry_inputs() {
     printf '%s\n' "$1" "$2" | jq -es --arg retry "$retry_preflight" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
             params as $env | {journeys: journeys($env)} +
-            if $retry == "o2" then {
+            if $retry == "o1" then {
+                image, repository: ($env.KSLIP_REPOSITORY // $env.SLIPWAY_REPOSITORY // param($env; "REPOSITORY")),
+                branch: ($env.KSLIP_CANDIDATE_BRANCH // $env.SLIPWAY_CANDIDATE_BRANCH // param($env; "BRANCH")),
+                commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
+            } elif $retry == "o2" then {
                 image, commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT")),
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY")
             } else {} end) | length == 2 and .[0] == .[1]
@@ -210,7 +221,45 @@ if [ -n "$prepare" ]; then
     esac
     # A saved Job may include server identity and a selector tied to its old UID.
     # Keep the pinned image, verifier parameters and source-fetch configuration.
-    if [ -n "$source_namespace" ]; then
+    if [ -n "$workflow_step" ]; then
+        # WorkflowRun status retains the verifier digest after the Job is collected.
+        run=$(kube -n "$source_namespace" get workflowrun -o json -- "$job") || exit 2
+        original=$(printf '%s\n' "$run" | jq -e --arg step "$workflow_step" '
+            .metadata as $meta |
+            .spec as $spec |
+            ([.status.steps[] | select(.name == $step)] | if length == 1 then .[0].verification else null end) as $status |
+            ([$spec.steps[] | select(.name == $step)] | if length == 1 then .[0] else null end) as $source |
+            $source.verify.params as $params |
+            $source.verify.timeoutSeconds as $timeout |
+            if .kind == "WorkflowRun" and $spec.repositoryLease == null and
+               ($source.inputsFrom // {} | length) == 0 and $source.verify.verifier == "bog-blackbox" and
+               ($status.candidateCommit // "") == "" and
+               ($status.attempts[-1].outcome == "InfrastructureError") and
+               ($status.image // "" | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
+               ($params.repository // "" | length) > 0 and ($params.branch // "" | length) > 0 and
+               ($params.commit // "" | test("^[0-9a-f]{40}$")) and
+               ($timeout | type) == "number" and $timeout > 0 and
+               ($params | all(to_entries[]; (.key | test("^[a-z][a-z0-9_]*$")) and (.value | type) == "string"))
+            then {
+                apiVersion: "batch/v1", kind: "Job",
+                metadata: {name: $meta.name, namespace: $meta.namespace},
+                spec: {backoffLimit: 0, activeDeadlineSeconds: $timeout, template: {spec: {
+                    restartPolicy: "Never", automountServiceAccountToken: false,
+                    securityContext: {seccompProfile: {type: "RuntimeDefault"}},
+                    containers: [{name: "verify", image: $status.image,
+                        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
+                        env: ($params | to_entries | map({
+                            name: ("KSLIP_PARAM_" + (.key | ascii_upcase)),
+                            value: (.value | gsub("\\$"; "$$"))
+                        }))}]
+                }}}
+            }
+            else error("expected an O1 verifier step with an infrastructure error, pinned image and static repository inputs")
+            end
+        ') || exit 2
+        patched=$(printf '%s\n' "$original" | kubectl patch --local --type=strategic -f - \
+            --patch-file "$infra/$patch" -o json) || exit 2
+    elif [ -n "$source_namespace" ]; then
         original=$(kube -n "$source_namespace" get job -o json -- "$job") || exit 2
         patched=$(printf '%s\n' "$original" | kubectl patch --local --type=strategic -f - \
             --patch-file "$infra/$patch" -o json) || exit 2
@@ -303,12 +352,10 @@ elif [ -n "$retry_preflight" ]; then
     [ "$failed" -eq 0 ] || exit 2
     # Inspect the destination API's admitted template without starting a pod.
     job_spec=$(kube -n "$namespace" create --dry-run=server -f "$job" -o json) || exit 2
-    if [ "$retry_preflight" = o2 ] || [ "$retry_preflight" = o4 ]; then
-        requested_job=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
-        if ! same_retry_inputs "$requested_job" "$job_spec"; then
-            echo "O${retry_preflight#o} retry Job admission must preserve the selected journeys and pinned benchmark inputs" >&2
-            exit 2
-        fi
+    requested_job=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
+    if ! same_retry_inputs "$requested_job" "$job_spec"; then
+        echo "O${retry_preflight#o} retry Job admission must preserve the selected journeys and pinned benchmark inputs" >&2
+        exit 2
     fi
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2

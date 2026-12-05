@@ -104,6 +104,14 @@ infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
 infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
 ```
 
+If Kubernetes has already collected the failed Job, prepare the retry from the
+retained WorkflowRun's O1 step. This uses the recorded verifier image digest and
+the step's pinned repository inputs.
+
+```sh
+infrastructure/check_bog84_o4_job.sh --prepare-o1-run kagent FAILED_WORKFLOWRUN o1 > retry.json
+```
+
 If the source cluster lacks the qualified worker, prepare the retry for a
 namespace on a cluster that has it. Supply a Git endpoint reachable from that
 cluster when the original endpoint uses source-cluster DNS. The retry keeps the

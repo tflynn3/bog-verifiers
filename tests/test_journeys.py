@@ -199,6 +199,7 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
+                "--request-timeout=5s -n kagent get workflowrun -o json -- expired") cat "$WORKFLOW_RUN" ;;
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
@@ -258,6 +259,39 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env={item["name"]: item["value"] for item in verify_container["env"]})
 
+        # The WorkflowRun survives Job garbage collection and records the exact image.
+        params = {item["name"].removeprefix("KSLIP_PARAM_").lower(): item["value"] for item in inputs}
+        params["repository"] = "https://git.example/bog.git"
+        verification = {"image": container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
+        workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired", "namespace": "kagent"},
+                    "spec": {"steps": [{"name": "o1", "verify": {
+                        "verifier": "bog-blackbox", "params": params, "timeoutSeconds": 1800}}]},
+                    "status": {"steps": [{"name": "o1", "verification": verification}]}}
+        workflow_file = base / "workflow.json"
+        workflow_file.write_text(json.dumps(workflow))
+        recovered_command = [str(check), "--prepare-o1-run", "kagent", "expired", "o1"]
+        workflow_env = dict(kube_env, WORKFLOW_RUN=str(workflow_file))
+        recovered = subprocess.run(recovered_command, env=workflow_env, check=True,
+                                   capture_output=True, text=True, timeout=5)
+        recovered_job = json.loads(recovered.stdout)["spec"]
+        self.assertEqual(recovered_job["activeDeadlineSeconds"], 1800)
+        recovered_pod = recovered_job["template"]["spec"]
+        [recovered_verify] = recovered_pod["containers"]
+        self.assertEqual(recovered_verify["image"], container["image"])
+        self.assertEqual(recovered_verify["volumeMounts"], verify_container["volumeMounts"])
+        recovered_env = {item["name"]: item["value"] for item in recovered_verify["env"]}
+        self.assertEqual(recovered_env, {**{item["name"]: item["value"] for item in verify_container["env"]},
+                                         "KSLIP_PARAM_REPOSITORY": params["repository"]})
+        # Keep the full selection in the generated Job and exercise its frozen intake entry point.
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env=recovered_env)
+        verification["image"] = "bog-verifier:latest"
+        workflow_file.write_text(json.dumps(workflow))
+        unpinned = subprocess.run(recovered_command, env=workflow_env,
+                                  capture_output=True, text=True, timeout=5)
+        self.assertEqual((unpinned.returncode, unpinned.stdout), (2, ""))
+        self.assertIn("pinned image", unpinned.stderr)
+
         # A failed factory Job can be retried in the namespace of a qualified
         # cluster even when the source Git service uses cluster-local DNS.
         repository = "https://mirror.example/bog.git"
@@ -309,6 +343,20 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-job-uid")
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
+        for admission in ("Job", "Pod"):
+            with self.subTest(admission=admission, regression="commit-rewritten"):
+                admitted = json.loads(portable.stdout)
+                spec = admitted["spec"]["template"]["spec"]
+                [verify] = spec["containers"]
+                for item in verify["env"]:
+                    if item["name"] == "KSLIP_PARAM_COMMIT":
+                        item["value"] = "2" * 40
+                admitted_file.write_text(json.dumps(admitted if admission == "Job" else target))
+                admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": spec}))
+                blocked = subprocess.run(preflight, env=destination_env,
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn(f"O1 retry {admission} admission must preserve", blocked.stderr)
         for admission in ("Job", "Pod"):
             for regression in ("missing", "readonly", "workspace-parameter-removed"):
                 with self.subTest(admission=admission, regression=regression):
