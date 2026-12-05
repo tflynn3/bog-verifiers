@@ -96,6 +96,10 @@ at `/bog-workload`. The patched controller sets `BOG84_WORKDIR` to that
 mount unless the Job supplies an explicit override. It also sets `TMPDIR`
 to the mount for subprocesses that allocate temporary files. An override of
 `BOG84_WORKDIR` must point to writable ext4 in the pod.
+If the qualified worker's ext4 disk is mounted elsewhere, set
+`BOG84_WORKLOAD_ROOT` to a dedicated directory on that disk when running the
+host provisioner and when rendering storage or checking the Job. The claim
+still exposes its `scratch` subdirectory at `/bog-workload` in the pod.
 With no explicit override, the runner also checks the worker's provisioned
 `/srv/bog-84-workload/scratch` directory and the standard Linux temporary
 directories. Each fallback must support creating private scratch on ext4.

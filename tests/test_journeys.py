@@ -313,8 +313,9 @@ class JourneysTest(unittest.TestCase):
         manifest.write_text(json.dumps(failed_job))
         mirror = f"registry.example/bog-verifier@{digest}"
         worker = "bog-native-worker"
+        workload_root = "/mnt/ext4/bog-workload"
         target_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository,
-                          BOG84_RETRY_IMAGE=mirror, BOG84_O1_NODE=worker)
+                          BOG84_RETRY_IMAGE=mirror, BOG84_O1_NODE=worker, BOG84_WORKLOAD_ROOT=workload_root)
         portable_command = [str(check), "--prepare-o1", "kagent", "local-intake"]
         portable = subprocess.run(portable_command, env=target_env,
                                   check=True, capture_output=True, text=True, timeout=5)
@@ -351,7 +352,7 @@ class JourneysTest(unittest.TestCase):
         storage = subprocess.run([str(check), "--storage-o1", "benchmarks"], env=target_env,
                                  check=True, capture_output=True, text=True, timeout=5)
         [destination_volume, destination_claim] = json.loads(storage.stdout)["items"]
-        self.assertEqual(destination_volume["spec"]["local"]["path"], "/srv/bog-84-workload")
+        self.assertEqual(destination_volume["spec"]["local"]["path"], workload_root)
         self.assertEqual(destination_volume["spec"]["claimRef"], destination_claim["metadata"])
         self.assertEqual(destination_claim["metadata"], {
             "namespace": target["metadata"]["namespace"],
@@ -372,7 +373,11 @@ class JourneysTest(unittest.TestCase):
         wrong_worker = subprocess.run(preflight, env=dict(destination_env, WORKLOAD_PV=json.dumps(destination_volume)),
                                       capture_output=True, text=True, timeout=5)
         self.assertEqual(wrong_worker.returncode, 2, wrong_worker.stdout)
-        self.assertIn(f"must bind local storage at /srv/bog-84-workload on {worker}", wrong_worker.stderr)
+        self.assertIn(f"must bind local storage at {workload_root} on {worker}", wrong_worker.stderr)
+        wrong_root = subprocess.run(preflight, env=dict(destination_env, BOG84_WORKLOAD_ROOT="/srv/bog-84-workload"),
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(wrong_root.returncode, 2, wrong_root.stdout)
+        self.assertIn(f"must bind local storage at /srv/bog-84-workload on {worker}", wrong_root.stderr)
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O1 retry admission", checked.stdout)
@@ -1977,8 +1982,7 @@ class JourneysTest(unittest.TestCase):
         tools.mkdir()
         (base / "scratch").mkdir()
         provisioner = base / "provision_bog84_o4.sh"
-        provisioner.write_text((infra / provisioner.name).read_text().replace(
-            "root=/srv/bog-84-workload", 'root="$(pwd -P)"'))
+        shutil.copy2(infra / provisioner.name, provisioner)
         shutil.copy2(infra / "provision_bog84_density.sh", base)
         shutil.copy2(ROOT / "journeys.py", base)
         (base / "infrastructure").mkdir()
@@ -1996,7 +2000,7 @@ class JourneysTest(unittest.TestCase):
             path = tools / name
             path.write_text(f"#!/bin/sh\n{body}\n")
             path.chmod(0o755)
-        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", BOG84_WORKLOAD_ROOT=str(base))
         scratch_check = ["sh", str(provisioner), "--check-scratch"]
         scratch = subprocess.run(scratch_check, cwd=base, env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(scratch.returncode, 0, scratch.stdout + scratch.stderr)

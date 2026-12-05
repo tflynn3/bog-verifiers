@@ -14,7 +14,12 @@ if [ "$worker" != bog-linux-01 ] && [ "$1" = --check-o4 ]; then
     fail "O4 requires bog-linux-01"
 fi
 [ "$(hostname -s)" = "$worker" ] || fail "expected $worker"
-root=/srv/bog-84-workload
+root=${BOG84_WORKLOAD_ROOT:-/srv/bog-84-workload}
+case "$root" in
+    */|*//*|*/./*|*/../*|*/.|*/..) fail "BOG84_WORKLOAD_ROOT must be a dedicated absolute directory" ;;
+    /*) ;;
+    *) fail "BOG84_WORKLOAD_ROOT must be an absolute directory" ;;
+esac
 for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
 done
@@ -74,7 +79,7 @@ fi
 if [ -e "$root" ]; then
     require_ext4 "$root"
 else
-    require_ext4 /srv
+    require_ext4 "$(dirname -- "$root")"
 fi
 install -d -m 0755 -o 0 -g 0 "$root"
 if [ -e "$root/scratch" ]; then

@@ -85,6 +85,12 @@ if [ -n "$prepare" ]; then
 fi
 failed=0
 selection=${retry_preflight:-${prepare:-${storage:-$runtime_retry}}}
+workload_root=${BOG84_WORKLOAD_ROOT:-/srv/bog-84-workload}
+case "$workload_root" in
+    */|*//*|*/./*|*/../*|*/.|*/..) echo "BOG84_WORKLOAD_ROOT must be a dedicated absolute directory" >&2; exit 2 ;;
+    /*) ;;
+    *) echo "BOG84_WORKLOAD_ROOT must be an absolute directory" >&2; exit 2 ;;
+esac
 worker=bog-linux-01
 worker_override=${BOG84_WORKLOAD_NODE:-}
 case "$selection" in
@@ -120,10 +126,11 @@ if [ -n "$storage" ]; then
     }
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     objects=$(kubectl patch --local --type=merge -f "$infra/bog-8.4-o4-storage.yaml" -p '{}' -o json) || exit 2
-    printf '%s\n' "$objects" | jq -es --arg namespace "$namespace" --arg worker "$worker" '
+    printf '%s\n' "$objects" | jq -es --arg namespace "$namespace" --arg worker "$worker" --arg root "$workload_root" '
         {apiVersion: "v1", kind: "List", items: map(
             if .kind == "PersistentVolume" then
                 .spec.claimRef.namespace = $namespace |
+                .spec.local.path = $root |
                 (.spec.nodeAffinity.required.nodeSelectorTerms[].matchExpressions[] |
                     select(.key == "kubernetes.io/hostname")).values = [$worker]
             else .metadata.namespace = $namespace end
@@ -256,8 +263,8 @@ fi
 if ! "$manifest" && [ "$failed" -eq 0 ] && ! {
     volume=$(printf '%s\n' "$claim" | jq -er '.spec.volumeName | select(length > 0)') &&
     pv=$(kube get pv "$volume" -o json) &&
-    printf '%s\n' "$pv" | jq -e --arg ns "$namespace" --arg worker "$worker" '
-        .spec.local.path == "/srv/bog-84-workload" and
+    printf '%s\n' "$pv" | jq -e --arg ns "$namespace" --arg worker "$worker" --arg root "$workload_root" '
+        .spec.local.path == $root and
         .spec.claimRef.namespace == $ns and .spec.claimRef.name == "bog-84-workload" and
         any(.spec.nodeAffinity.required.nodeSelectorTerms[]?;
             any(.matchExpressions[]?;
@@ -265,7 +272,7 @@ if ! "$manifest" && [ "$failed" -eq 0 ] && ! {
                 (.values | index($worker)) != null))
     ' >/dev/null
 }; then
-    echo "Claim $namespace/bog-84-workload must bind local storage at /srv/bog-84-workload on $worker" >&2
+    echo "Claim $namespace/bog-84-workload must bind local storage at $workload_root on $worker" >&2
     failed=1
 fi
 
