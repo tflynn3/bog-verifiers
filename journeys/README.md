@@ -139,8 +139,9 @@ as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
 A configured workspace must be writable. Local O1/J3 and O4/J1 check the filesystem
 before starting the frozen script. When there is no explicit workdir, managed
-Jobs try the workload mount, the runner-provisioned `TMPDIR`, and the verifier
-workspace in that order. Each directory must be writable and on ext4.
+Jobs try `BOG84_O4_WORKLOAD`, `/bog-workload`, the runner's `TMPDIR`, `TMP`, or
+`TEMP`, and the verifier workspace in that order. Each directory must be
+writable and on ext4.
 An explicit workdir must itself qualify. The runner accepts
 `KSLIP_PARAM_BOG84_WORKDIR` and `KSLIP_PARAM_BOG84_HOST` as aliases for the
 corresponding Slipway parameters.

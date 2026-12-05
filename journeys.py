@@ -137,13 +137,17 @@ def bog83_ext4_workspace(work=None):
 def bog84_intake_workspace(work=None):
     """Create private scratch on qualified ext4 for the frozen local intake benchmark."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
-    roots = [Path(configured or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT)]
-    if not configured:
+    if configured:
+        roots = [Path(configured)]
+    else:
+        roots = []
+        if mount := os.environ.get(BOG84_O4_WORKLOAD_ENV):
+            roots.append(Path(mount))
+        roots.append(BOG84_WORKLOAD_MOUNT)
         managed = os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
         if managed:
-            # Some runners supply qualified scratch as TMPDIR instead of the PVC path.
-            if scratch := os.environ.get("TMPDIR"):
-                roots.append(Path(scratch))
+            # Probe each provisioned temp path even if an earlier one is writable overlay.
+            roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "TMP", "TEMP") if os.environ.get(name))
         if work is not None:
             roots.append(Path(work))
         if not managed:
@@ -196,7 +200,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         elif bog84_local_intake:
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
                       f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a writable ext4 "
-                      f"directory via {BOG84_WORKDIR_PARAM}, TMPDIR, or the verifier workspace")
+                      f"directory via {BOG84_WORKDIR_PARAM}, the runner's temporary directory, "
+                      "or the verifier workspace")
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:

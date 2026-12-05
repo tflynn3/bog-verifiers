@@ -609,6 +609,7 @@ class JourneysTest(unittest.TestCase):
                     return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
 
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(absent) if tmpdir else "", "TMPDIR": tmpdir,
+                                             "TMP": "", "TEMP": "",
                                              "SLIPWAY_RUN_UID": "",
                                              "KSLIP_RUN_UID": run_uid,
                                              "SLIPWAY_PARAM_BOG84_HOST": "",
@@ -646,6 +647,15 @@ class JourneysTest(unittest.TestCase):
             self.assertFalse(Path(scratch).exists())
         self.assertEqual([call.args[0][-1] for call in probe.call_args_list], [str(work), str(base)])
 
+    def test_bog84_o1_intake_recovers_from_stale_workload_alias(self):
+        mount = Path(self.tmp.name).resolve()
+        env = {"KSLIP_RUN_UID": "benchmark-job", "BOG84_O4_WORKLOAD": str(mount / "absent")}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
+             patch.object(journeys.subprocess, "check_output", return_value="ext4"):
+            with journeys.bog84_intake_workspace() as scratch:
+                self.assertEqual(Path(scratch).parent, mount)
+
     def test_bog84_o1_intake_tries_managed_scratch_after_unwritable_mount(self):
         mount = Path(self.tmp.name).resolve() / "mount"
         mount.mkdir()
@@ -675,7 +685,17 @@ class JourneysTest(unittest.TestCase):
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_intake_with_managed_tmpdir(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
-                                       selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"], managed_tmpdir=True)
+                                       selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
+
+    def test_bog84_o1_j3_reaches_intake_with_managed_tmp(self):
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       managed_tmpdir="TMP")
+
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_native_intake_with_managed_tmp(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True, selected_ids=[journeys.BOG84_INTAKE],
+                                       managed_tmpdir="TMP")
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
@@ -684,10 +704,10 @@ class JourneysTest(unittest.TestCase):
                                        selected_ids=[journeys.BOG84_INTAKE], managed_workdir=True)
 
     def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
-        self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir=True)
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
-                                   managed_tmpdir=False, managed_workdir=False):
+                                   managed_tmpdir=None, managed_workdir=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -785,7 +805,8 @@ class JourneysTest(unittest.TestCase):
             "EXPECTED_SCRATCH_ROOT": str(workload),
         }
         if managed_tmpdir:
-            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR=str(workload))
+            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")
+            env[managed_tmpdir] = str(workload)
         if managed_workdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="")
         for limit, affinity_count in cpu_cases:
@@ -798,6 +819,7 @@ class JourneysTest(unittest.TestCase):
                 filesystem_probe = (nullcontext() if native else
                                     patch.object(journeys.subprocess, "check_output", return_value="ext4"))
                 with filesystem_probe, patch.dict(os.environ, env), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \
