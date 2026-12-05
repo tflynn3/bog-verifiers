@@ -97,12 +97,21 @@ to kslip tag `v0.3.1` and test the generated Job before building the controller
 image with the kslip Dockerfile.
 
 ```sh
+git checkout --detach 8e5e90e74576a549e689c63af9944944174b6722
 git apply /path/to/bog-verifiers/infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
 go test ./internal/workflow -run '^TestBog84VerifierJob'
 ```
 
 Roll out that image to the `controller` container in
-`kslip-system/deployment/kslip-controller`. Rebuilding the verifier image
+`kslip-system/deployment/kslip-controller` using the published controller
+image digest.
+
+```sh
+kubectl -n kslip-system set image deployment/kslip-controller controller="$patched_controller_image"
+kubectl -n kslip-system rollout status deployment/kslip-controller --timeout=120s
+```
+
+Rebuilding the verifier image
 alone leaves the stock controller's one-CPU limit in place. The patched
 controller sets a four-CPU request and limit on `bog-blackbox` journey Jobs
 selecting O2/J2, O2/J3, O4/J1 or O4/J2 and selects `bog-linux-01`. The cluster that creates
@@ -133,15 +142,15 @@ Then submit a new workflow run and check its generated Job.
 ```sh
 BOG84_KSLIP_IMAGE="$patched_controller_image" infrastructure/check_bog84_o4_job.sh --preflight kagent
 infrastructure/check_bog84_o4_job.sh kagent "$job"
+infrastructure/check_bog84_o4_job.sh --runtime kagent "$job"
 ```
 
 The Job check verifies resources, worker and bound claim. A one-CPU Job
 reports its actual CPU request and limit and exits with status 2.
-The running pod should report `Guaranteed` in `status.qosClass` and expose
-at least four CPUs in `Cpus_allowed_list` in `/proc/self/status`. On
-cgroup v2 the verifier's `/sys/fs/cgroup/cpu.max` must expose a finite
-quota of at least four CPUs or report `max`. The frozen journeys check
-the visible CPU quota and affinity before starting their workloads.
+Run the runtime check while the verifier Pod is running. It checks the
+owned Pod for Guaranteed QoS and runs the frozen CPU qualification inside
+the verifier container. It also checks the writable ext4 workspace and
+the ClickHouse version when required, without starting a benchmark.
 
 To smoke test the two frozen O4 entry points on the existing Linux runner,
 run this from the verifier checkout. It runs the real affinity and workspace

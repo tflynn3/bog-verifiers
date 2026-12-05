@@ -2,8 +2,13 @@
 # Check the live rollout and optionally a generated Job without starting a benchmark.
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 NAMESPACE JOB | $0 --preflight NAMESPACE" >&2
+runtime=false
+if [ "${1:-}" = --runtime ]; then
+    runtime=true
+    shift
+fi
+if [ "$#" -ne 2 ] || { "$runtime" && [ "$1" = --preflight ]; }; then
+    echo "usage: $0 [--runtime] NAMESPACE JOB | $0 --preflight NAMESPACE" >&2
     exit 2
 fi
 
@@ -95,3 +100,44 @@ fi
 
 [ "$failed" -eq 0 ] || exit 2
 echo "Bog 8.4 benchmark Job resources, worker and claim verified for $namespace/$job"
+if "$runtime"; then
+    uid=$(printf '%s\n' "$job_spec" | jq -er '.metadata.uid') || exit 2
+    pod=$(kube -n "$namespace" get pods -l "batch.kubernetes.io/controller-uid=$uid" -o json |
+        jq -er --arg uid "$uid" '
+            [.items[] | select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller == true) and
+                .status.qosClass == "Guaranteed" and
+                any(.status.containerStatuses[]?; .name == "verify" and .state.running != null))]
+            | if length == 1 then .[0].metadata.name else empty end
+        ') || {
+        echo "Expected one running Guaranteed verifier pod owned by Job $namespace/$job" >&2
+        exit 2
+    }
+    kube -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/verifier/journeys/8.4")
+from bench import cpus, tool
+
+cpus()
+work = Path(os.environ["BOG84_O4_WORKLOAD"])
+if os.getuid() != 65532 or not os.access(work, os.W_OK | os.X_OK):
+    raise RuntimeError(f"expected UID 65532 with write access to {work}")
+fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", work], text=True).strip()
+if fs != "ext4":
+    raise RuntimeError(f"expected ext4 at {work}, got {fs}")
+ids = {value.strip() for value in os.environ["KSLIP_PARAM_JOURNEYS"].split(",")}
+if ids & {"bog/8.4/O4/J2", "bog/8.4/O2/J2"}:
+    ch = tool("clickhouse", "KSLIP_PARAM_BOG84_CLICKHOUSE")
+    version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)
+    if not re.search(r"\b26\.12\.1\.1370\b", version):
+        raise RuntimeError(f"expected ClickHouse 26.12.1.1370, got {version.strip()}")
+' || {
+        echo "Runtime provisioning check failed for $namespace/$pod" >&2
+        exit 2
+    }
+    echo "Verified effective CPU qualification, workspace and required tools in $namespace/$pod"
+fi

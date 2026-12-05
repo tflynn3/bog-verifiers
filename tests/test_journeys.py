@@ -150,12 +150,21 @@ class JourneysTest(unittest.TestCase):
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": "",
                                              "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
+                                             "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
                                              "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"}), \
-                     patch.object(journeys.subprocess, "run", side_effect=start_child):
-                    results = journeys.run_journeys(ids, registry, self.binary,
-                                                   directory=directory, timeout=5)
+                     patch.object(journeys.subprocess, "run", side_effect=start_child), \
+                     patch.object(journeys, "load_registry", return_value=registry), \
+                     patch.object(verify, "build", return_value=self.binary), \
+                     redirect_stdout(io.StringIO()), patch("sys.stderr", new_callable=io.StringIO):
+                    profile_work = Path(self.tmp.name) / f"profile-{limit}-{affinity_count}"
+                    profile_work.mkdir()
+                    code = journeys.main(profile_work, profile_work, "a" * 40, verify)
+                report = json.loads((profile_work / "artifacts" / "result.json").read_text())
+                results = report["suites"]
+                self.assertEqual(code, 2)
+                self.assertEqual(report["status"], "infra_error")
+                self.assertFalse((profile_work / "passed").exists())
                 self.assertEqual([entry["name"] for entry in results], ids)
-                self.assertEqual(journeys.summarize(results)[0], 2)
                 for result, expected in zip(results, outcomes.values()):
                     self.assertEqual(result["status"], "infra_error", result)
                     diagnostic = result["diagnostic"]
