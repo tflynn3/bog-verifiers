@@ -146,6 +146,12 @@ same_retry_inputs() {
                 directInputs: ($env | with_entries(select(.key | test(
                     "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT))$"
                 ))))
+            } elif local_intake(journeys($env); param($env; "BOG84_HOST")) and
+                   ($retry == "o1" or (o4_selected(journeys($env)) | not)) then {
+                workdir: param($env; "BOG84_WORKDIR"), host: param($env; "BOG84_HOST"),
+                directInputs: ($env | with_entries(select(.key | test(
+                    "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT|BOG84_(WORKDIR|HOST)))$"
+                ))))
             } elif o4_selected(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
                 host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR,
@@ -310,8 +316,8 @@ if [ -n "$prepare" ]; then
                 [{name: ("KSLIP_PARAM_" + $key), value: $value},
                  {name: ("SLIPWAY_PARAM_" + $key), value: $value}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
-        # Let the scheduler place an O4 retry on the destination workload node.
-        if $prepare == "o4" then del(.spec.template.spec.nodeName) else . end |
+        # Let the scheduler place the retry on the destination workload node.
+        if $prepare == "o1" or $prepare == "o4" then del(.spec.template.spec.nodeName) else . end |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
@@ -345,7 +351,7 @@ if [ -n "$prepare" ]; then
                  if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
                     param($env; "BOG84_WORKDIR") == "" then
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
-                 elif $prepare == "o2" then
+                 elif $prepare == "o1" or $prepare == "o2" then
                      set_param_aliases("BOG84_WORKDIR"; param($env; "BOG84_WORKDIR"))
                  else . end)
         else . end |
@@ -384,7 +390,7 @@ if [ -n "$prepare" ]; then
                      set_param_aliases("BOG84_DENSITY"; param($env; "BOG84_DENSITY"))
                  else . end)
         else . end |
-        if $prepare == "o2" or $prepare == "o4" then
+        if $prepare == "o1" or $prepare == "o2" or $prepare == "o4" then
             # Reproduce the aliases from the factory entrypoint in a standalone Job.
             # The pinned image may run verify.sh directly on the destination.
             (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
@@ -435,7 +441,7 @@ qualified_job() {
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
-    (if $prepare == "o4" then ($pod.nodeName // "") == "" else true end) and
+    (if $prepare == "o1" or $prepare == "o4" then ($pod.nodeName // "") == "" else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and
@@ -457,7 +463,7 @@ qualified_job() {
      else true end) and
     (if workload_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if o2_retry($ids) then matching_aliases($env; "BOG84_WORKDIR") else true end) and
-    (if $prepare == "o2" then matching_verifier_aliases($env) else true end) and
+    (if $prepare == "o1" or $prepare == "o2" then matching_verifier_aliases($env) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then
         matching_aliases($env; "BOG84_DENSITY") and density_mounted($pod; $verify; $density)
      else true end) and

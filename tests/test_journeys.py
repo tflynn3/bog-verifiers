@@ -147,6 +147,7 @@ class JourneysTest(unittest.TestCase):
         artifact_dir = base / "workload"
         artifact_dir.mkdir()
         for ids, extra in (
+            ([journeys.BOG84_INTAKE], {}),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY], {}),
             (sorted(journeys.BOG84_O4_JOURNEYS), {"KSLIP_PARAM_ARTIFACT_DIR": str(artifact_dir)}),
         ):
@@ -184,6 +185,7 @@ class JourneysTest(unittest.TestCase):
             "spec": {"selector": {"matchLabels": labels},
                      "template": {"metadata": {"labels": labels},
                                   "spec": {"containers": [container], "initContainers": [init],
+                                           "nodeName": "source-worker",
                                            "securityContext": security, "restartPolicy": "Never"}}},
             "status": {"failed": 1},
         }
@@ -236,13 +238,15 @@ class JourneysTest(unittest.TestCase):
                          dict(security, runAsNonRoot=True, runAsUser=65532, runAsGroup=65532))
         self.assertEqual(verify_container["image"], container["image"])
         self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
+        self.assertNotIn("nodeName", pod)
         self.assertEqual(pod["volumes"], [
             {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload", "readOnly": False}},
         ])
         self.assertEqual(verify_container["resources"],
                          {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
         self.assertCountEqual(verify_container["env"], [
-            *inputs, {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
+            *inputs, *(dict(item, name=item["name"].replace("KSLIP_", "SLIPWAY_", 1)) for item in inputs),
+            {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
             {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
             {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
         ])
@@ -281,7 +285,8 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(recovered_verify["volumeMounts"], verify_container["volumeMounts"])
         recovered_env = {item["name"]: item["value"] for item in recovered_verify["env"]}
         self.assertEqual(recovered_env, {**{item["name"]: item["value"] for item in verify_container["env"]},
-                                         "KSLIP_PARAM_REPOSITORY": params["repository"]})
+                                         "KSLIP_PARAM_REPOSITORY": params["repository"],
+                                         "SLIPWAY_PARAM_REPOSITORY": params["repository"]})
         # Keep the full selection in the generated Job and exercise its frozen intake entry point.
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=recovered_env)
@@ -315,6 +320,8 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(target_container["image"], mirror)
         target_inputs = {item["name"]: item["value"] for item in target_container["env"]}
         self.assertEqual(target_inputs, {**{item["name"]: item["value"] for item in inputs},
+                                         **{item["name"].replace("KSLIP_", "SLIPWAY_", 1): item["value"]
+                                            for item in inputs},
                                          "KSLIP_PARAM_REPOSITORY": repository,
                                          "SLIPWAY_PARAM_REPOSITORY": repository,
                                          "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
@@ -343,14 +350,21 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-job-uid")
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
-        for admission in ("Job", "Pod"):
-            with self.subTest(admission=admission, regression="commit-rewritten"):
+        for admission, name, value in (
+            (stage, name, value)
+            for stage in ("Job", "Pod")
+            for name, value in (("KSLIP_PARAM_COMMIT", "2" * 40),
+                                ("SLIPWAY_PARAM_COMMIT", "2" * 40),
+                                ("KSLIP_PARAM_BOG84_WORKDIR", "/bog-workload/other"),
+                                ("SLIPWAY_PARAM_BOG84_WORKDIR", "/bog-workload/other"))
+        ):
+            with self.subTest(admission=admission, name=name):
                 admitted = json.loads(portable.stdout)
                 spec = admitted["spec"]["template"]["spec"]
                 [verify] = spec["containers"]
                 for item in verify["env"]:
-                    if item["name"] == "KSLIP_PARAM_COMMIT":
-                        item["value"] = "2" * 40
+                    if item["name"] == name:
+                        item["value"] = value
                 admitted_file.write_text(json.dumps(admitted if admission == "Job" else target))
                 admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": spec}))
                 blocked = subprocess.run(preflight, env=destination_env,
@@ -358,7 +372,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(f"O1 retry {admission} admission must preserve", blocked.stderr)
         for admission in ("Job", "Pod"):
-            for regression in ("missing", "readonly", "workspace-parameter-removed"):
+            for regression in ("missing", "readonly", "workspace-parameter-removed", "source-node-binding"):
                 with self.subTest(admission=admission, regression=regression):
                     admitted = json.loads(portable.stdout)
                     spec = admitted["spec"]["template"]["spec"]
@@ -367,6 +381,8 @@ class JourneysTest(unittest.TestCase):
                         del verify["volumeMounts"]
                     elif regression == "readonly":
                         verify["volumeMounts"][0]["readOnly"] = True
+                    elif regression == "source-node-binding":
+                        spec["nodeName"] = "source-worker"
                     else:
                         verify["env"] = [item for item in verify["env"]
                                          if not item["name"].endswith("_PARAM_BOG84_WORKDIR")]
@@ -378,9 +394,13 @@ class JourneysTest(unittest.TestCase):
                     blocked = subprocess.run(preflight, env=destination_env,
                                              capture_output=True, text=True, timeout=5)
                     self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
-                    self.assertIn("lacks Bog 8.4 benchmark provisioning" if admission == "Job"
-                                  else "O1 retry Pod admission must preserve writable /bog-workload",
-                                  blocked.stderr)
+                    if admission == "Pod":
+                        diagnostic = "O1 retry Pod admission must preserve writable /bog-workload"
+                    elif regression == "workspace-parameter-removed":
+                        diagnostic = "O1 retry Job admission must preserve"
+                    else:
+                        diagnostic = "lacks Bog 8.4 benchmark provisioning"
+                    self.assertIn(diagnostic, blocked.stderr)
 
         # Replace stale mount flags when rebuilding an already patched Job.
         [target_mount] = target_container["volumeMounts"]
@@ -413,8 +433,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(override.returncode, 0, override.stderr)
                     entries = json.loads(override.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
                     env = {item["name"]: item["value"] for item in entries}
-                    # The adapter copies the effective KSLIP parameter onto the Slipway alias.
-                    env["SLIPWAY_PARAM_BOG84_WORKDIR"] = env["KSLIP_PARAM_BOG84_WORKDIR"]
+                    self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], workdir)
                     self.check_bog84_workload_setup((("400000", 5),), selected_ids=[journeys.BOG84_INTAKE],
                                                    job_env=env)
                 else:
