@@ -1,0 +1,29 @@
+diff --git a/cmd/bog/live_ingest_contention_linux_test.go b/cmd/bog/live_ingest_contention_linux_test.go
+index f3969bc..4fcce52 100644
+--- a/cmd/bog/live_ingest_contention_linux_test.go
++++ b/cmd/bog/live_ingest_contention_linux_test.go
+@@ -179,7 +179,7 @@ func exerciseLiveArchiveReads(t *testing.T, filter string, line func(int, string
+ 	if objectBytes == 0 {
+ 		t.Fatal("no archived objects")
+ 	}
+-	objects.bytes.Store(0)
++	objects.takeTraffic()
+
+ 	tailCtx, stopTail := context.WithCancel(ctx)
+ 	defer stopTail()
+@@ -205,12 +205,13 @@ func exerciseLiveArchiveReads(t *testing.T, filter string, line func(int, string
+ 	requireLiveArchiveFrame(t, ctx, frames, marker, time.Now())
+ 	local := duAllocatedBytes(t, dir)
+ 	p95 := backfillP95(response[:])
++	transferredBytes := objects.takeTraffic().body
+ 	t.Logf("%d held reads; full response p95 %s, hot receipt p95 %s, ACK to exact raw p95 %s, ACK to SSE p95 %s; S3 transfer %d bytes, pre-offload local %d bytes, local %d bytes, combined %d bytes",
+-		probes, p95, backfillP95(ingest[:]), backfillP95(search[:]), backfillP95(delivery[:]), objects.bytes.Load(), pre, local, local+objectBytes)
++		probes, p95, backfillP95(ingest[:]), backfillP95(search[:]), backfillP95(delivery[:]), transferredBytes, pre, local, local+objectBytes)
+ 	if p95 >= time.Second {
+ 		t.Fatalf("cold response p95 = %s, want under one second", p95)
+ 	}
+-	if local >= pre || objects.bytes.Load() == 0 {
++	if local >= pre || transferredBytes == 0 {
+ 		t.Fatalf("archive did not reclaim local allocation or serve required ranges")
+ 	}
+ }
