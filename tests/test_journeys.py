@@ -151,7 +151,8 @@ class JourneysTest(unittest.TestCase):
                   {"name": "KSLIP_PARAM_BRANCH", "value": "main"},
                   {"name": "KSLIP_PARAM_COMMIT", "value": "1" * 40}]
         security = {"seccompProfile": {"type": "RuntimeDefault"}}
-        container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+        digest = "sha256:" + "a" * 64
+        container = {"name": "verify", "image": f"docker.io/library/bog-verifier@{digest}",
                      "env": inputs, "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                                   "limits": {"cpu": "1", "memory": "1Gi"}}}
         init = {"name": "source-fetch", "image": "example.invalid/source-fetch",
@@ -237,8 +238,11 @@ class JourneysTest(unittest.TestCase):
                             {"name": "SLIPWAY_PARAM_REPOSITORY", "value": "http://stale.example/bog.git"}]
         del failed_job["spec"]["template"]["spec"]["initContainers"]
         manifest.write_text(json.dumps(failed_job))
-        target_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository)
-        portable = subprocess.run([str(check), "--prepare-o1", "kagent", "local-intake"], env=target_env,
+        mirror = f"registry.example/bog-verifier@{digest}"
+        target_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository,
+                          BOG84_RETRY_IMAGE=mirror)
+        portable_command = [str(check), "--prepare-o1", "kagent", "local-intake"]
+        portable = subprocess.run(portable_command, env=target_env,
                                   check=True, capture_output=True, text=True, timeout=5)
         target = json.loads(portable.stdout)
         self.assertEqual(target["metadata"]["namespace"], "benchmarks")
@@ -246,7 +250,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(target_pod["nodeSelector"], pod["nodeSelector"])
         self.assertEqual(target_pod["volumes"], pod["volumes"])
         [target_container] = target_pod["containers"]
-        self.assertEqual(target_container["image"], container["image"])
+        self.assertEqual(target_container["image"], mirror)
         target_inputs = {item["name"]: item["value"] for item in target_container["env"]}
         self.assertEqual(target_inputs, {**{item["name"]: item["value"] for item in inputs},
                                          "KSLIP_PARAM_REPOSITORY": repository,
@@ -254,6 +258,13 @@ class JourneysTest(unittest.TestCase):
                                          journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
+        for image in (mirror[:-1] + "b", "registry.example/bog-verifier:latest"):
+            with self.subTest(image=image):
+                invalid = subprocess.run(portable_command,
+                                         env=dict(target_env, BOG84_RETRY_IMAGE=image),
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+                self.assertIn("mirror of the original verifier image digest", invalid.stderr)
 
         for workdir in ("/tmp", "/bog-workload-old", "/bog-workload"):
             with self.subTest(workdir=workdir):

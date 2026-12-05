@@ -106,12 +106,14 @@ infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
 If the source cluster lacks the qualified worker, prepare the retry for a
 namespace on a cluster that has it. Supply a Git endpoint reachable from that
 cluster when the original endpoint uses source-cluster DNS. The retry keeps the
-original verifier image, journey selection, branch, and commit. Make the pinned
-image available on the destination worker and bind the workload claim in the
-destination namespace.
+original verifier image digest, journey selection, branch, and commit. If the
+image is only available in the source cluster, publish it to a registry the
+destination can pull from and set `BOG84_RETRY_IMAGE` to that mirror at the same
+digest. Bind the workload claim in the destination namespace.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
+  BOG84_RETRY_IMAGE="registry.example/bog-verifier@$original_digest" \
   infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
 KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks

@@ -54,7 +54,7 @@ if [ -n "$prepare" ]; then
         exit 2
     }
 fi
-if [ "$prepare" = o2 ]; then
+if [ "$prepare" = o1 ] || [ "$prepare" = o2 ]; then
     retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
