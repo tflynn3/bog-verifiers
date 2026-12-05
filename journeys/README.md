@@ -107,8 +107,7 @@ Roll out that image to the `controller` container in
 image digest.
 
 ```sh
-kubectl -n kslip-system set image deployment/kslip-controller controller="$patched_controller_image"
-kubectl -n kslip-system rollout status deployment/kslip-controller --timeout=120s
+BOG84_KSLIP_IMAGE="$patched_controller_image" infrastructure/check_bog84_o4_job.sh --rollout kagent
 ```
 
 Rebuilding the verifier image
@@ -119,6 +118,8 @@ Run the cloud O1/J3 qualification separately on its provisioned host with
 `SLIPWAY_PARAM_BOG84_HOST=gcp-us-central1` and an explicit Local SSD workspace.
 The cluster that creates the Jobs must have that worker Ready and schedulable, with four CPUs
 available and the pinned verifier image available for its architecture.
+The rollout command checks the worker and bound claim before updating the
+controller. It requires a published image digest and checks the completed rollout.
 The controller matches the memory request to the existing limit so the Job
 has Guaranteed QoS, including when source delivery adds an init container.
 Configure the benchmark worker's kubelet with the static CPU Manager policy

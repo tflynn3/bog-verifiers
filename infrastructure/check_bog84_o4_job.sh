@@ -1,42 +1,33 @@
 #!/bin/sh
-# Check the live rollout and optionally a generated Job without starting a benchmark.
+# Roll out a published controller or check provisioning without starting a benchmark.
 set -eu
 
 runtime=false
+rollout=false
 if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
 fi
-if [ "$#" -ne 2 ] || { "$runtime" && [ "$1" = --preflight ]; }; then
-    echo "usage: $0 [--runtime] NAMESPACE JOB | $0 --preflight NAMESPACE" >&2
+if [ "$#" -ne 2 ] || { "$runtime" && [ "${1#--}" != "$1" ]; }; then
+    echo "usage: $0 [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE" >&2
     exit 2
 fi
 
 namespace=$1
 job=$2
-if [ "$1" = --preflight ]; then
-    namespace=$2
-    job=
-fi
+case "$1" in
+    --rollout) rollout=true; namespace=$2; job= ;;
+    --preflight) namespace=$2; job= ;;
+esac
 failed=0
 kube() {
     kubectl --request-timeout=5s "$@"
 }
 
-kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
-if ! image=$(kube -n kslip-system get deployment kslip-controller \
-    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
-    failed=1
-fi
-case "$image" in
-    ""|ghcr.io/kslip-dev/kslip:v0.3.1)
-        echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
-        failed=1
-        ;;
-esac
-if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
-    echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
-    failed=1
+if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
+    grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$'; then
+    echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
+    exit 2
 fi
 if ! kube get node bog-linux-01 -o json | jq -e '
     def millicpu:
@@ -50,6 +41,28 @@ fi
 if ! kube -n "$namespace" get pvc bog-84-workload -o json |
     jq -e '.status.phase == "Bound"' >/dev/null; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
+    failed=1
+fi
+
+if "$rollout"; then
+    [ "$failed" -eq 0 ] || exit 2
+    kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
+    kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
+else
+    kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
+fi
+if ! image=$(kube -n kslip-system get deployment kslip-controller \
+    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
+    failed=1
+fi
+case "$image" in
+    ""|ghcr.io/kslip-dev/kslip:v0.3.1)
+        echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
+        failed=1
+        ;;
+esac
+if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
+    echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
     failed=1
 fi
 

@@ -68,6 +68,48 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    @unittest.skipUnless(shutil.which("jq"), "requires jq for the Kubernetes Job checker")
+    def test_bog84_controller_rollout_requires_worker_claim_and_matching_digest(self):
+        base = Path(self.tmp.name)
+        kubectl = base / "kubectl"
+        kubectl.write_text(dedent("""\
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "$KUBE_CALLS"
+            case " $* " in
+                *" get node "*)
+                    [ "$KUBE_WORKER" = ready ] || exit 1
+                    printf '%s\\n' '{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}'
+                    ;;
+                *" get pvc "*) printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM" ;;
+                *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
+            esac
+            """))
+        kubectl.chmod(0o755)
+        calls = base / "calls"
+        digest = "registry.example/kslip@sha256:" + "a" * 64
+        command = [str(ROOT / "infrastructure" / "check_bog84_o4_job.sh"), "--rollout", "kagent"]
+        for worker, claim, target, controller, expected, sets_image in (
+            ("ready", "Bound", "registry.example/kslip:latest", digest, 2, False),
+            ("absent", "Bound", digest, digest, 2, False),
+            ("ready", "Pending", digest, digest, 2, False),
+            ("ready", "Bound", digest, "ghcr.io/kslip-dev/kslip:v0.3.1", 2, True),
+            ("ready", "Bound", digest, digest, 0, True),
+        ):
+            with self.subTest(worker=worker, claim=claim, target=target, controller=controller):
+                calls.write_text("")
+                env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}",
+                           BOG84_KSLIP_IMAGE=target, KUBE_CALLS=str(calls),
+                           KUBE_WORKER=worker, KUBE_CLAIM=claim, KUBE_CONTROLLER=controller)
+                proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(proc.returncode, expected, proc.stderr)
+                trace = calls.read_text()
+                self.assertEqual("set image" in trace, sets_image, trace)
+                if sets_image:
+                    self.assertIn(f"set image deployment/kslip-controller controller={digest}", trace)
+                    self.assertLess(trace.index("get pvc"), trace.index("set image"))
+                    self.assertLess(trace.index("set image"), trace.index("rollout status"))
+                    self.assertLess(trace.index("rollout status"), trace.index("get deployment"))
+
     def test_bog84_o1_intake_workspace_qualification(self):
         registry = journeys.load_registry(ROOT / "journeys")
         base = Path(self.tmp.name).resolve()
@@ -191,6 +233,8 @@ class JourneysTest(unittest.TestCase):
             def begin_search(name):
                 assert name == "bog-v8.3.0"
                 assert (work / "k8s").is_dir(), "J2 did not create its first raw-search workspace"
+                with patch.object(bench.shutil, "which", side_effect=lambda path: path):
+                    assert bench.tool("clickhouse", "SLIPWAY_PARAM_BOG84_CLICKHOUSE") == "/bog-tools/clickhouse"
                 raise RuntimeError("O4/J2 reached raw-search comparator setup")
 
             quota = Mock()
