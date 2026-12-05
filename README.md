@@ -149,6 +149,14 @@ hostname label, set `BOG84_O1_NODE` to that label for both preparation and
 preflight, and when rendering storage. This changes Kubernetes placement while
 keeping O1/J3's `bog-linux-01` benchmark profile.
 
+Once the submitted retry is running, use the same Kubernetes context and
+`BOG84_O1_NODE` setting to check the actual Pod's placement, CPU affinity,
+writable ext4 scratch as UID 65532, and bundled intake inputs.
+
+```sh
+infrastructure/check_bog84_o4_job.sh --runtime-o1 benchmarks RETRY_JOB
+```
+
 ### Bog 8.4 O2 benchmark Jobs
 
 O2/J2 and O2/J3 require four usable CPUs. The benchmark Job requests and

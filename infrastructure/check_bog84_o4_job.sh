@@ -3,6 +3,7 @@
 set -eu
 
 runtime=false
+runtime_o1=false
 rollout=false
 standalone=false
 manifest=false
@@ -31,6 +32,12 @@ if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
+        --runtime-o1)
+            standalone=true
+            runtime=true
+            runtime_o1=true
+            set -- "$2" "$3"
+            ;;
         --preflight-o1|--preflight-o2|--preflight-o4)
             standalone=true
             retry_preflight=${1#--preflight-}
@@ -44,7 +51,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 --runtime-o1 NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -78,7 +85,7 @@ if [ -n "$prepare" ]; then
 fi
 failed=0
 selection=${retry_preflight:-$prepare}
-if "$storage"; then
+if "$storage" || "$runtime_o1"; then
     selection=o1
 fi
 worker=bog-linux-01
@@ -481,7 +488,8 @@ else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
 qualified_job() {
-    printf '%s\n' "$1" | jq -e --arg prepare "$selection" --arg worker "$worker" "$journey_params"'
+    bound_node=${2:-}
+    printf '%s\n' "$1" | jq -e --arg prepare "$selection" --arg worker "$worker" --arg bound_node "$bound_node" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify | params) as $env |
@@ -505,7 +513,7 @@ qualified_job() {
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == $worker and
     ($worker == "bog-linux-01" or $prepare == "o1" or o2_retry($ids)) and
-    (if $prepare != "" then ($pod.nodeName // "") == "" else true end) and
+    (if $prepare != "" then ($pod.nodeName // "") == $bound_node else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and
@@ -656,7 +664,19 @@ if "$runtime"; then
     effective_job=$(printf '%s\n' "$live_pod" | jq -e '
         select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
     ') || exit 2
-    if ! qualified_job "$effective_job" || ! same_retry_inputs "$job_spec" "$effective_job"; then
+    runtime_node=
+    if "$runtime_o1"; then
+        # Node names can differ from the hostname label used in the template.
+        runtime_node=$(printf '%s\n' "$nodes" | jq -er '
+            [.items[] | select(.spec.unschedulable != true and
+                any(.status.conditions[]; .type == "Ready" and .status == "True")) | .metadata.name]
+            | if length == 1 then .[0] | select(type == "string" and length > 0) else empty end
+        ') || {
+            echo "Expected one Ready, schedulable node with hostname label $worker for the O1 retry" >&2
+            exit 2
+        }
+    fi
+    if ! qualified_job "$effective_job" "$runtime_node" || ! same_retry_inputs "$job_spec" "$effective_job"; then
         echo "Running verifier Pod must preserve the Job's four-CPU provisioning, fixture mounts and pinned inputs" >&2
         exit 2
     fi

@@ -202,7 +202,12 @@ class JourneysTest(unittest.TestCase):
                 "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- expired") cat "$WORKFLOW_RUN" ;;
-                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get job bog84-o1-retry-test -o json") cat "$ADMITTED_JOB" ;;
+                *" get pods -l batch.kubernetes.io/controller-uid=admitted-job-uid -o json") cat "$LIVE_PODS" ;;
+                *" exec live-intake -c verify -- python3 -B -c "*)
+                    printf '%s' "$*" > "$RUNTIME_PROBE"
+                    ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
@@ -377,6 +382,41 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-job-uid")
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
+        # Runtime checks must use the admitted Pod on the qualified node, even when
+        # its Kubernetes node name differs from the hostname label.
+        live_pods = base / "live-pods.json"
+        runtime_probe = base / "runtime-probe"
+        runtime = [str(check), "--runtime-o1", "benchmarks", "bog84-o1-retry-test"]
+        runtime_env = dict(destination_env, LIVE_PODS=str(live_pods), RUNTIME_PROBE=str(runtime_probe))
+        live_spec = dict(target_pod, nodeName="wrong-node")
+        live = {
+            "kind": "Pod",
+            "metadata": {"name": "live-intake", "ownerReferences": [
+                {"uid": "admitted-job-uid", "controller": True}]},
+            "spec": live_spec,
+            "status": {"qosClass": "Guaranteed", "containerStatuses": [
+                {"name": "verify", "state": {"running": {}}}]},
+        }
+        live_pods.write_text(json.dumps({"items": [live]}))
+        misplaced = subprocess.run(runtime, env=runtime_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(misplaced.returncode, 2, misplaced.stdout + misplaced.stderr)
+        self.assertIn("Running verifier Pod must preserve", misplaced.stderr)
+        self.assertFalse(runtime_probe.exists())
+        live_spec["nodeName"] = "qualified-node"
+        live_verify = dict(target_container, volumeMounts=[])
+        live_spec["containers"] = [live_verify]
+        live_pods.write_text(json.dumps({"items": [live]}))
+        unmounted = subprocess.run(runtime, env=runtime_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(unmounted.returncode, 2, unmounted.stdout + unmounted.stderr)
+        self.assertIn("Running verifier Pod must preserve", unmounted.stderr)
+        self.assertFalse(runtime_probe.exists())
+
+        live_spec["containers"] = [target_container]
+        live_pods.write_text(json.dumps({"items": [live]}))
+        running = subprocess.run(runtime, env=runtime_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertIn("Verified effective CPU qualification, workspace and required tools", running.stdout)
+        self.assertIn("with bog84_intake_workspace() as work:", runtime_probe.read_text())
+        self.assertIn('fixture = FIXTURES /', runtime_probe.read_text())
         for admission, name, value in (
             (stage, name, value)
             for stage in ("Job", "Pod")
