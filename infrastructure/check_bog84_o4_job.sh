@@ -148,7 +148,7 @@ same_retry_inputs() {
                 ))))
             } elif local_intake(journeys($env); param($env; "BOG84_HOST")) and
                    ($retry == "o1" or (o4_selected(journeys($env)) | not)) then {
-                workdir: param($env; "BOG84_WORKDIR"), host: param($env; "BOG84_HOST"),
+                workdir: param($env; "BOG84_WORKDIR"), host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR,
                 directInputs: ($env | with_entries(select(.key | test(
                     "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT|BOG84_(WORKDIR|HOST)))$"
                 ))))
@@ -399,7 +399,7 @@ if [ -n "$prepare" ]; then
                          .name |= sub("^KSLIP_"; "SLIPWAY_")) as $aliases |
                      map(select(.name as $name | all($aliases[]; .name != $name))) + $aliases
                  else . end |
-                 if $prepare == "o4" then
+                 if $prepare == "o1" or $prepare == "o4" then
                      map(select(.name != "TMPDIR")) + [{name: "TMPDIR", value: "/bog-workload"}]
                  else . end)
         else . end
@@ -430,7 +430,7 @@ qualified_job() {
     param($env; "BOG84_DENSITY") as $density |
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
-        local_intake($ids; $host) and $workdir != "" and
+        local_intake($ids; $host) and $workdir != "" and $env.TMPDIR == "/bog-workload" and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
         o2_retry($ids) and $workdir != ""

@@ -93,8 +93,9 @@ scratch. On the Kubernetes worker, run
 [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml) in the
 verifier Job's namespace. The Job mounts the claim's `scratch` subdirectory
 at `/bog-workload`. The patched controller sets `BOG84_WORKDIR` to that
-mount unless the Job supplies an explicit override. An override must point to
-writable ext4 in the pod.
+mount unless the Job supplies an explicit override. It also sets `TMPDIR`
+to the mount for subprocesses that allocate temporary files. An override of
+`BOG84_WORKDIR` must point to writable ext4 in the pod.
 
 Managed runs require the patched kslip controller described below. To
 prepare a retry from an existing Job and check the destination cluster, run
@@ -128,10 +129,11 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
-The prepared retry explicitly selects `/bog-workload` when no workspace
-override was supplied. The preflight checks the destination worker and local
-claim. It uses server-side dry-run for both the Job and its verifier Pod to check
-that admission preserves the scratch mount and four-CPU configuration. On the worker, run
+The prepared retry sets `TMPDIR=/bog-workload` and selects that mount as its
+workspace when no override was supplied. The preflight checks the destination
+worker and local claim. It uses server-side dry-run for both the Job and its
+verifier Pod to check that admission preserves the scratch mount, temporary
+directory, and four-CPU configuration. On the worker, run
 `sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that
 UID 65532 can create private scratch on ext4 before submitting the prepared Job.
 

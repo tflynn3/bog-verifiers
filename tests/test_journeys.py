@@ -247,6 +247,7 @@ class JourneysTest(unittest.TestCase):
         self.assertCountEqual(verify_container["env"], [
             *inputs, *(dict(item, name=item["name"].replace("KSLIP_", "SLIPWAY_", 1)) for item in inputs),
             {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
+            {"name": "TMPDIR", "value": "/bog-workload"},
             {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
             {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
         ])
@@ -326,6 +327,7 @@ class JourneysTest(unittest.TestCase):
                                          "SLIPWAY_PARAM_REPOSITORY": repository,
                                          "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
                                          "SLIPWAY_PARAM_BOG84_WORKDIR": "/bog-workload",
+                                         "TMPDIR": "/bog-workload",
                                          journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
         retry_file = base / "o1-retry.json"
         admitted_file = base / "o1-admitted.json"
@@ -355,6 +357,7 @@ class JourneysTest(unittest.TestCase):
             for stage in ("Job", "Pod")
             for name, value in (("KSLIP_PARAM_COMMIT", "2" * 40),
                                 ("SLIPWAY_PARAM_COMMIT", "2" * 40),
+                                ("TMPDIR", "/tmp"),
                                 ("KSLIP_PARAM_BOG84_WORKDIR", "/bog-workload/other"),
                                 ("SLIPWAY_PARAM_BOG84_WORKDIR", "/bog-workload/other"))
         ):
@@ -402,17 +405,22 @@ class JourneysTest(unittest.TestCase):
                         diagnostic = "lacks Bog 8.4 benchmark provisioning"
                     self.assertIn(diagnostic, blocked.stderr)
 
-        # Replace stale mount flags when rebuilding an already patched Job.
+        # Replace stale mount flags and temp configuration when rebuilding a Job.
         [target_mount] = target_container["volumeMounts"]
         target_mount.pop("subPath")
         target_mount.update(subPathExpr="$(OLD_SCRATCH)", readOnly=True)
         target_pod["volumes"][0]["persistentVolumeClaim"]["readOnly"] = True
+        tmpdir = next(entry for entry in target_container["env"] if entry["name"] == "TMPDIR")
+        tmpdir.pop("value")
+        tmpdir["valueFrom"] = {"fieldRef": {"fieldPath": "metadata.name"}}
         admitted_file.write_text(json.dumps(target))
         repaired = subprocess.run([str(check), "--prepare-o1", str(admitted_file)],
                                   check=True, capture_output=True, text=True, timeout=5)
         repaired_pod = json.loads(repaired.stdout)["spec"]["template"]["spec"]
         self.assertEqual(repaired_pod["volumes"], pod["volumes"])
         self.assertEqual(repaired_pod["containers"][0]["volumeMounts"], verify_container["volumeMounts"])
+        repaired_tmpdir = next(entry for entry in repaired_pod["containers"][0]["env"] if entry["name"] == "TMPDIR")
+        self.assertEqual(repaired_tmpdir, {"name": "TMPDIR", "value": "/bog-workload"})
         for image in (mirror[:-1] + "b", "registry.example/bog-verifier:latest"):
             with self.subTest(image=image):
                 invalid = subprocess.run(portable_command,

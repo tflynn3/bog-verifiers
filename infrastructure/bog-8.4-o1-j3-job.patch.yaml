@@ -25,6 +25,9 @@ spec:
           env:
             - name: BOG84_O4_WORKLOAD
               value: /bog-workload
+            - name: TMPDIR
+              valueFrom: null
+              value: /bog-workload
           volumeMounts:
             - name: bog-84-workload
               mountPath: /bog-workload
