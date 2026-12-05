@@ -4,8 +4,8 @@ The deterministic review runner is owned by `bog-factory`. Apply
 [codex-review-race-evidence.patch](codex-review-race-evidence.patch) from that
 repository's root to install the change. The default review budgets are 240s for
 Go tests, 300s for the Linux command, and 360s for the local wrapper.
-The runner streams Go JSON and SSH diagnostics and keeps each attempt under
-`BOG_STATE_DIR/review-race`, including the last package and test events in
+The runner streams Go JSON and SSH diagnostics and keeps each run under
+`BOG_STATE_DIR/review-race/<sha>/run-*/`, including the last package and test events in
 `checks.txt`. The transcript retains any Go goroutine dump and child logs
 emitted by the tests. Output held only in a child-process buffer requires
 instrumentation in the test that owns it.

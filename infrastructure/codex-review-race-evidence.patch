@@ -1,35 +1,49 @@
+diff --git a/codex-mcp/server.py b/codex-mcp/server.py
+index 8cf2eb9..bc6eb3b 100644
 --- a/codex-mcp/server.py
 +++ b/codex-mcp/server.py
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ Supports the two-tier autonomous organization:
 
  import asyncio
  import base64
 +import codecs
+ import fnmatch
  import hashlib
  import json
- import os
-@@ -4456,6 +4457,68 @@
+@@ -4733,6 +4734,116 @@ def _bog_linux(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
      return _run([BOG_LINUX, *args], cwd=str(repo_dir), env=env, timeout=REVIEW_CHECK_TIMEOUT + 60)
 
 
++_REVIEW_RACE_ARGS = ("test", "-race", "-json", "-count=1", "-timeout=240s")
++
++
 +def _review_race(repo_dir: Path, args: tuple[str, ...], log: Path) -> subprocess.CompletedProcess:
-+    """Stream SSH output while keeping a complete transcript outside the checkout."""
-+    runner_timeout = min(REVIEW_CHECK_TIMEOUT, 300)
-+    deadline = time.monotonic() + runner_timeout + 60
-+    env = _agent_env({"BOG_LINUX_TIMEOUT": str(runner_timeout)})
++    """Stream and retain the runner's stdout and stderr independently."""
++    env = _agent_env({"BOG_LINUX_TIMEOUT": "300"})
 +    cmd = [BOG_LINUX, *args]
-+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
-+    timed_out = False
-+    with log.open("wb") as transcript, log.open("rb") as stream, subprocess.Popen(
-+        cmd, cwd=repo_dir, env=env, stdin=subprocess.DEVNULL,
-+        stdout=transcript, stderr=subprocess.STDOUT,
-+    ) as proc:
-+        while proc.poll() is None:
-+            sys.stderr.write(decode.decode(stream.read()))
++    stderr_log = log.with_suffix(".stderr")
++    deadline = time.monotonic() + 360
++    decoders = [codecs.getincrementaldecoder("utf-8")(errors="replace") for _ in range(2)]
++    with (
++        log.open("wb") as stdout,
++        stderr_log.open("wb") as stderr,
++        log.open("rb") as out_stream,
++        stderr_log.open("rb") as err_stream,
++        subprocess.Popen(cmd, cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as proc,
++    ):
++        streams = (out_stream, err_stream)
++
++        def stream_output(final=False):
++            for stream, decoder in zip(streams, decoders):
++                sys.stderr.write(decoder.decode(stream.read(), final=final))
 +            sys.stderr.flush()
++
++        wrapper_exit = None
++        while proc.poll() is None:
++            stream_output()
 +            remaining = deadline - time.monotonic()
 +            if remaining <= 0:
-+                timed_out = True
++                wrapper_exit = 124
 +                proc.terminate()
 +                try:
 +                    proc.wait(timeout=5)
@@ -38,57 +52,92 @@
 +                    proc.wait()
 +                break
 +            time.sleep(min(0.2, remaining))
-+        sys.stderr.write(decode.decode(stream.read(), final=True))
-+        sys.stderr.flush()
-+    err = f"[codex-mcp] command timed out after {runner_timeout + 60}s" if timed_out else ""
-+    if err:
-+        with log.open("a", encoding="utf-8") as transcript:
-+            transcript.write(f"\n{err}\n")
-+    return subprocess.CompletedProcess(cmd, 124 if timed_out else proc.returncode,
-+                                       log.read_text(errors="replace"), err)
++        stream_output(final=True)
++        if wrapper_exit is not None:
++            stderr.write(b"\n[codex-mcp] command timed out after 360s\n")
++    return subprocess.CompletedProcess(cmd, wrapper_exit or proc.returncode,
++                                       log.read_text(errors="replace"), stderr_log.read_text(errors="replace"))
 +
 +
-+def _review_race_events(output: str) -> tuple[str, bool]:
++def _review_race_evidence(res: subprocess.CompletedProcess, log: Path) -> tuple[str, str]:
 +    last_package = last_test = None
-+    test_timed_out = False
-+    for line in output.splitlines():
++    failures = []
++    timed_out_packages = set()
++    running_tests = []
++    for line in res.stdout.splitlines():
 +        if not line.startswith("{"):
 +            continue
 +        try:
 +            event = json.loads(line)
 +        except json.JSONDecodeError:
 +            continue
-+        if not event.get("Package"):
++        if not isinstance(event, dict) or not event.get("Package"):
 +            continue
++        package = event["Package"]
++        action = event.get("Action")
++        output = event.get("Output", "")
 +        if event.get("Test"):
 +            last_test = event
 +        else:
 +            last_package = event
-+        test_timed_out |= event.get("Output", "").startswith("panic: test timed out after ")
++        if output.startswith("panic: test timed out after "):
++            timed_out_packages.add(package)
++            failures.append(f"{package} {output.strip()}")
++        elif output.startswith("WARNING: DATA RACE") or action == "fail":
++            detail = output.strip() if action != "fail" else "fail"
++            failures.append(" ".join(filter(None, (package, event.get("Test"), detail))))
++        elif package in timed_out_packages and output.startswith(("running tests:", "\tTest")):
++            running_tests.append(output.rstrip())
 +
 +    def describe(event):
 +        if event is None:
 +            return "none"
 +        return " ".join(str(event[key]) for key in ("Package", "Test", "Action") if key in event)
 +
-+    return f"last package event: {describe(last_package)}\nlast test event: {describe(last_test)}", test_timed_out
++    report = (f"Race exit {res.returncode}\nlast package event: {describe(last_package)}\n"
++              f"last test event: {describe(last_test)}\n"
++              f"Full Go events and goroutine traces: {log}\nRunner stderr: {log.with_suffix('.stderr')}")
++    if failures:
++        return "fail", report + "\n" + "\n".join(failures[:8] + running_tests[:8])
++    if res.returncode in (124, 137, -9):
++        return "inconclusive", report + "\nRunner deadline without a complete Go verdict"
++    return "", report
++
++
++def _compare_review_race(baseline: Path, candidate: Path, packages: list[str]) -> None:
++    """Replay the exact two checkouts package by package on the configured Linux runner."""
++    for package in packages:
++        for checkout in (baseline, candidate):
++            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
++            log = _review_race_dir(sha) / "comparison.jsonl"
++            result = _review_race(checkout, (*_REVIEW_RACE_ARGS, package), log)
++            verdict, evidence = _review_race_evidence(result, log)
++            verdict = verdict or ("pass" if result.returncode == 0 else "unresolved")
++            report = f"{sha} {package} {verdict}\n{evidence}\n"
++            log.with_name("checks.txt").write_text(report, encoding="utf-8")
++            print(report, flush=True)
++
++
++def _review_race_dir(sha: str) -> Path:
++    root = STATE_DIR / "review-race" / sha
++    root.mkdir(mode=0o700, parents=True, exist_ok=True)
++    return Path(tempfile.mkdtemp(prefix="run-", dir=root))
 +
 +
  _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
  _GO_FLAG_VAR_RE = re.compile(
      r'\.\s*(?:String|Int|Int64|Uint|Uint64|Bool|Float64|Duration|Text)Var\(\s*[^,]+,\s*"([A-Za-z0-9_-]+)"'
-@@ -4603,8 +4666,8 @@
+@@ -4880,7 +4991,8 @@ def _review_checks(
  ) -> tuple[str, str]:
      """Run deterministic Linux checks for a candidate before the LLM review.
 
 -    Returns (verdict, report): verdict is "pass", "fail", "infrastructure" (retry), or
--    "unavailable" (runner unreachable; review proceeds without evidence). Before this, 76% of
 +    Returns (verdict, report): verdict is "pass", "fail", "infrastructure" (retry),
-+    "inconclusive" (deadline without a test verdict), or "unavailable" (runner unreachable; review proceeds without evidence). Before this, 76% of
++    "inconclusive" (wrapper deadline without a Go verdict), or
+     "unavailable" (runner unreachable; review proceeds without evidence). Before this, 76% of
      reviews hit the read-only sandbox and approved or rejected without running a single test.
      """
-     names = _run(["git", "diff", "--name-only", f"{base_commit}..{candidate_commit}"], cwd=str(repo_dir)).stdout.split()
-@@ -4633,21 +4696,48 @@
+@@ -4910,9 +5022,22 @@ def _review_checks(
                  "`go mod tidy && go mod vendor` and commit `vendor/`.",
              )
 
@@ -97,67 +146,33 @@
      def step(label: str, *args: str, retry: bool = False) -> bool:
 -        nonlocal verdict
 -        res = _bog_linux(repo_dir, *args)
--        if res.returncode != 0 and retry and res.returncode not in (75, 124, 255):
 +        nonlocal verdict, race_dir
-+        race = args[0] == "test"
-+        if race:
-+            root = STATE_DIR / "review-race"
-+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-+            race_dir = Path(tempfile.mkdtemp(prefix=f"{candidate_commit[:12]}-", dir=root))
-+
-+        def run(attempt):
-+            if race:
-+                return _review_race(repo_dir, args, race_dir / f"attempt-{attempt}.log")
-+            return _bog_linux(repo_dir, *args)
-+
-+        res = run(1)
-+        events, test_timed_out = _review_race_events(res.stdout) if race else ("", False)
-+        if res.returncode != 0 and retry and res.returncode not in (75, 124, 137, 255) and not test_timed_out:
++        if args[0] == "test":
++            race_dir = _review_race_dir(candidate_commit)
++            log = race_dir / "candidate.jsonl"
++            res = _review_race(repo_dir, args, log)
++            race_verdict, evidence = _review_race_evidence(res, log)
++            if race_verdict:
++                verdict = race_verdict
++                sections.append(evidence)
++                return False
++            sections.append(evidence)
++        else:
++            res = _bog_linux(repo_dir, *args)
+         if res.returncode != 0 and retry and res.returncode not in (75, 124, 255):
              first = res
--            res = _bog_linux(repo_dir, *args)  # one re-run so a single flake isn't blamed on the builder
-+            res = run(2)
-+            if race:
-+                sections.append(f"First race attempt (exit {first.returncode})\n{events}\n"
-+                                f"{first.stdout[-3000:]}")
-+                events, test_timed_out = _review_race_events(res.stdout)
-             if res.returncode == 0:
-                 label += " (passed on re-run; first run failed: possible flake)"
--                sections.append(f"$ bog-linux {' '.join(args)}  [first run]\n{(first.stdout + first.stderr)[-3000:]}")
-         out = (res.stdout + res.stderr).strip()
--        if (res.returncode == 75 and "bog-linux: runner slot unavailable" in out) or (
--            res.returncode == 124 and "[codex-mcp] command timed out after" in out
--        ):
-+        if race:
-+            sections.append(f"Race transcripts: {race_dir}\n{events}")
-+        if res.returncode == 75 and "bog-linux: runner slot unavailable" in out:
-             verdict = "infrastructure"
-             sections.append(f"$ bog-linux {' '.join(args)}\n[runner infrastructure failure] {out[-1000:]}")
-+            return False
-+        if res.returncode in (124, 137) and not test_timed_out:
-+            verdict = "inconclusive"
-+            sections.append(f"$ bog-linux {' '.join(args)}\n[deadline without a Go test timeout verdict] {out[-1000:]}")
-+            return False
-+        if test_timed_out:
-+            verdict = "fail"
-+            timeout_line = next(line for line in out.splitlines() if "panic: test timed out after " in line)
-+            sections.append(f"$ bog-linux {' '.join(args)}\n[Go test timeout] {events}\n"
-+                            f"{timeout_line}\nFull goroutine dump and emitted child logs: {race_dir}")
-             return False
-         if res.returncode == 255 or "Could not resolve hostname" in out or "Connection refused" in out:
-             verdict = "unavailable"
-@@ -4662,8 +4752,9 @@
-     if step("build", "build", "./..."):
-         if pkgs:
-             step("vet", "vet", *pkgs)
+             res = _bog_linux(repo_dir, *args)  # one re-run so a single flake isn't blamed on the builder
+@@ -4942,8 +5067,7 @@ def _review_checks(
+     )
+     if pkgs:
+         if step("build & vet", "build-vet", *pkgs):
 -            if verdict not in ("unavailable", "infrastructure"):
 -                step("test", "test", "-race", "-count=1", *pkgs, retry=True)
-+            if verdict not in ("unavailable", "infrastructure", "inconclusive"):
-+                go_timeout = max(1, min(REVIEW_CHECK_TIMEOUT, 300) - 60)
-+                step("test", "test", "-race", "-json", "-count=1", f"-timeout={go_timeout}s", *pkgs, retry=True)
-         if verdict == "pass" and ui_artifacts_dir is not None and _touches_ui_paths(names):
-             ui_artifacts_dir.mkdir(parents=True, exist_ok=True)
-             step("Playwright UI & Desktop/Mobile screenshot check", "ui-inspect", "--out-dir", str(ui_artifacts_dir), retry=True)
-@@ -4671,6 +4762,8 @@
++            step("test", *_REVIEW_RACE_ARGS, *pkgs)
+     elif go_touched:
+         step("build", "build", "./...")
+     else:
+@@ -4956,6 +5080,8 @@ def _review_checks(
          f"Deterministic Linux checks for {candidate_commit} (touched packages: {', '.join(pkgs) or 'none'})\n\n"
          + "\n\n".join(sections)
      )
@@ -166,47 +181,74 @@
      return verdict, report
 
 
-@@ -4756,6 +4849,9 @@
+@@ -5098,6 +5224,9 @@ def _codex_sol_review_sync(
          )
          if check_verdict == "infrastructure":
              return {"error": "Linux review infrastructure failed; retry checks: " + check_report[-3500:]}
 +        if check_verdict == "inconclusive":
-+            return {"error": "Linux review deadline was inconclusive; compare baseline and candidate by package: "
++            return {"error": "Linux race deadline inconclusive. Retry the same candidate with a package comparison: "
 +                             + check_report[-3500:]}
          if check_verdict == "fail":
              return {
                  "approved": False,
+@@ -5109,7 +5238,7 @@ def _codex_sol_review_sync(
+         if check_verdict == "pass":
+             checks_note = (
+                 "Deterministic Linux checks ALREADY PASSED for this commit (`bog-linux build ./...`, `go vet` and "
+-                "`go test -race -count=1` on every touched package); full output is in `../checks.txt`. Do NOT run go "
++                "`go test -race -json -count=1 -timeout=240s` on every touched package); full output is in `../checks.txt`. Do NOT run go "
+                 "builds or tests yourself — this sandbox is read-only. Judge correctness from the diff, the code and these results.\n\n"
+             )
+         else:
+diff --git a/codex-mcp/test_context_budget.py b/codex-mcp/test_context_budget.py
+index f21fbf8..9824092 100644
 --- a/codex-mcp/test_context_budget.py
 +++ b/codex-mcp/test_context_budget.py
-@@ -1212,21 +1212,28 @@
+@@ -1350,27 +1350,32 @@ class ToolDispatchSchemaTests(unittest.TestCase):
              repo = Path(td)
              (repo / "pkg").mkdir()
              diff = subprocess.CompletedProcess(["git"], 0, stdout="pkg/a.go\n", stderr="")
-+            test_timeout = '{"Package":"bog/pkg","Action":"output","Output":"panic: test timed out after 4m"}'
++            timeout = '{"Package":"bog/pkg","Action":"output","Output":"panic: test timed out after 4m"}'
++            race = '{"Package":"bog/pkg","Test":"TestRace","Action":"output","Output":"WARNING: DATA RACE"}'
              for code, message, expected in (
                  (75, "bog-linux: runner slot unavailable", "infrastructure"),
 -                (124, "[codex-mcp] command timed out after 360s", "infrastructure"),
 -                (124, "bog-linux: command exceeded 300s on runner", "fail"),
-+                (124, "[codex-mcp] command timed out after 360s", "inconclusive"),
 +                (124, "bog-linux: command exceeded 300s on runner", "inconclusive"),
-+                (1, test_timeout, "fail"),
++                (137, "Killed", "inconclusive"),
++                (124, timeout, "fail"),
++                (1, race, "fail"),
              ):
-+                race = subprocess.CompletedProcess([], code, message, "")
+-                calls = []
+-
+-                def fake_bog_linux(_repo, *args, _code=code, _msg=message):
+-                    calls.append(args)
+-                    if args[0] == "build-vet":
+-                        return subprocess.CompletedProcess([], 0, "", "")
+-                    return subprocess.CompletedProcess([], _code, "", _msg)
+-
++                result = subprocess.CompletedProcess([], code, message, "")
                  with self.subTest(message=message), patch.object(server, "_run", return_value=diff), patch.object(
+-                    server, "_bog_linux", side_effect=fake_bog_linux
+-                ):
 +                    server, "STATE_DIR", repo
-+                ), patch.object(server, "_review_race", return_value=race) as run_race, patch.object(
-                     server, "_bog_linux", side_effect=[
-                         subprocess.CompletedProcess([], 0, "", ""),
-                         subprocess.CompletedProcess([], 0, "", ""),
--                        subprocess.CompletedProcess([], code, "", message),
-                     ]
-                 ):
++                ), patch.object(
++                    server, "_bog_linux", return_value=subprocess.CompletedProcess([], 0, "", "")
++                ) as build, patch.object(server, "_review_race", return_value=result) as run_race:
                      verdict, report = server._review_checks(repo, "a" * 40, "b" * 40)
                      self.assertEqual(verdict, expected)
-                     self.assertIn(message, report)
+-                    self.assertIn(message, report)
+-                    self.assertEqual(calls[0], ("build-vet", "./pkg"))
+-                    self.assertEqual(calls[1], ("test", "-race", "-count=1", "./pkg"))
++                    self.assertIn(f"Race exit {code}", report)
++                    build.assert_called_once_with(repo, "build-vet", "./pkg")
 +                    args = run_race.call_args.args[1]
-+                    self.assertIn("-json", args)
-+                    self.assertIn(f"-timeout={max(1, min(server.REVIEW_CHECK_TIMEOUT, 300) - 60)}s", args)
-             self.assertFalse(server._review_ran({"error": "Linux review infrastructure failed"}))
++                    self.assertEqual(args, ("test", "-race", "-json", "-count=1", "-timeout=240s", "./pkg"))
++                    log = run_race.call_args.args[2]
++                    self.assertEqual(log.parent.parent.name, "b" * 40)
++                    self.assertTrue(log.with_name("checks.txt").is_file())
++                    if message == race:
++                        self.assertIn("bog/pkg TestRace WARNING: DATA RACE", report)
 
-     def test_check_frozen_journeys_untouched(self):
+             # Docs-only diffs skip Go build/vet/test entirely (0 bog-linux calls).
+             (repo / "README.md").write_text("# Bog\n\n## Overview\nShort.\n", encoding="utf-8")
