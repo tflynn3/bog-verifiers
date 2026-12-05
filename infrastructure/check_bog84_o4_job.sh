@@ -8,6 +8,7 @@ standalone=false
 manifest=false
 prepare=
 source_namespace=
+preflight_o2=
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -15,6 +16,11 @@ fi
 if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
+fi
+if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone" && [ "$1" = --preflight-o2 ]; then
+    standalone=true
+    preflight_o2=$3
+    set -- "$2" "$3"
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
@@ -26,7 +32,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 --preflight-o2 NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
     exit 2
 fi
 
@@ -268,10 +274,16 @@ if [ -n "$prepare" ]; then
     ') || exit 2
 elif "$manifest"; then
     job_spec=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
+elif [ -n "$preflight_o2" ]; then
+    [ "$failed" -eq 0 ] || exit 2
+    # Inspect the destination API's admitted template without starting a pod.
+    job_spec=$(kube -n "$namespace" create --dry-run=server -f "$preflight_o2" -o json) || exit 2
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
-if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params"'
+selection=$prepare
+if [ -n "$preflight_o2" ]; then selection=o2; fi
+if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$selection" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify | params) as $env |
@@ -355,7 +367,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
             (density_mounted($pod; $verify; $density) | not)) |
         "O2/J3 requires the density bundle at \(if $density == "" then "/fixtures/density" else $density end). For the default path mount the bog-84-workload density subdirectory read-only."
     ' >&2
-    if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+    if ! "$manifest" && [ -z "$preflight_o2" ] && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
         param($env; "MODE") == "journeys" and o2_retry(journeys($env))
     ' >/dev/null; then
@@ -389,6 +401,10 @@ if "$manifest"; then
         exit 0
     fi
     echo "Bog 8.4 benchmark Job manifest verified for $job"
+    exit 0
+fi
+if [ -n "$preflight_o2" ]; then
+    echo "Bog 8.4 O2 retry admission, Job resources, worker and claim verified in $namespace"
     exit 0
 fi
 echo "Bog 8.4 benchmark Job resources, worker and claim verified for $namespace/$job"

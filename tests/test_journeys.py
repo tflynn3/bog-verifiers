@@ -475,6 +475,7 @@ class JourneysTest(unittest.TestCase):
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" -n benchmarks create --dry-run=server "*) cat "$ADMITTED_JOB" ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
@@ -538,6 +539,35 @@ class JourneysTest(unittest.TestCase):
         portable_inputs = {item["name"]: item["value"] for item in portable_verify["env"]}
         self.assertEqual(portable_inputs, dict(job_env, KSLIP_PARAM_REPOSITORY=repository,
                                                SLIPWAY_PARAM_REPOSITORY=repository))
+        retry_file = source.parent / "retry.json"
+        retry_file.write_text(portable.stdout)
+        admitted_file = source.parent / "admitted.json"
+        preflight = [checker, "--preflight-o2", "benchmarks", str(retry_file)]
+        destination_volume = self.bog84_local_volume()
+        destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        destination_env = dict(portable_env, ADMITTED_JOB=str(admitted_file),
+                               WORKLOAD_PV=json.dumps(destination_volume))
+        admitted_file.write_text(portable.stdout)
+        checked = subprocess.run(preflight, env=destination_env, check=True,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("O2 retry admission", checked.stdout)
+        for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
+                                       ("density", "O2/J3 requires the density bundle")):
+            with self.subTest(admission_regression=regression):
+                admitted = json.loads(portable.stdout)
+                [verify_container] = admitted["spec"]["template"]["spec"]["containers"]
+                if regression == "cpu":
+                    verify_container["resources"]["limits"]["cpu"] = "1"
+                else:
+                    verify_container["volumeMounts"] = [
+                        mount for mount in verify_container["volumeMounts"]
+                        if mount["mountPath"] != "/fixtures/density"
+                    ]
+                admitted_file.write_text(json.dumps(admitted))
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True,
+                                         text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn(diagnostic, blocked.stderr)
         invalid = subprocess.run(portable_command, env=dict(portable_env, BOG84_RETRY_IMAGE=mirror[:-1] + "b"),
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))

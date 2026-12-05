@@ -119,6 +119,46 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks
 ```
 
+### Bog 8.4 O2 benchmark Jobs
+
+O2/J2 and O2/J3 require four usable CPUs. The benchmark Job requests and
+limits four CPUs on `bog-linux-01` and uses the namespace's
+[`bog-84-workload` local claim](infrastructure/bog-8.4-o4-storage.yaml). O2/J2
+uses the pinned ClickHouse comparator from the claim's `tools` directory.
+O2/J3 uses the frozen density bundle from the claim's `density` directory,
+mounted read-only at `/fixtures/density`.
+
+On the worker, publish ClickHouse 26.12.1.1370 and build the density bundle
+from the approved Loghub archives using the CLP Core executable. Verify the
+inputs as UID/GID 65532 before creating the Job.
+
+```sh
+sudo infrastructure/provision_bog84_o4.sh /path/to/clickhouse
+sudo infrastructure/provision_bog84_density.sh /path/to/archives /path/to/clp \
+  /srv/bog-84-workload
+sudo infrastructure/provision_bog84_o4.sh --check-o2
+```
+
+Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
+before the next Job is generated. For a standalone retry, export the failed
+Job to a cluster with the qualified worker and bound claim. The retry keeps
+the original commit, verifier image digest, and all selected journeys.
+Set `BOG84_RETRY_REPOSITORY` or `BOG84_RETRY_IMAGE` when the destination needs
+a reachable Git endpoint or a mirror of the original verifier digest.
+
+```sh
+BOG84_RETRY_NAMESPACE=benchmarks \
+  infrastructure/check_bog84_o4_job.sh --prepare-o2 kagent FAILED_JOB > retry.json
+KUBECONFIG=/path/to/benchmark.kubeconfig \
+  infrastructure/check_bog84_o4_job.sh --preflight-o2 benchmarks retry.json
+```
+
+The preflight checks the worker and claim, then uses Kubernetes server-side
+dry run to verify the admitted Job's CPU settings and mounts before any pod
+starts. After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
+to check the running verifier's CPU quota and affinity, scratch filesystem,
+comparator version, and fixture checksums.
+
 ### Bog 8.4 O4 benchmark Jobs
 
 Both O4 journeys need a four-CPU verifier Job on `bog-linux-01`. O4/J1
