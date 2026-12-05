@@ -67,7 +67,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
-        # Stop at a missing dependency to exercise startup without replaying a benchmark.
+        # Run each frozen entry point through CPU qualification and into workload setup.
         smoke = dedent("""
             import os
             from pathlib import Path
@@ -82,6 +82,16 @@ class JourneysTest(unittest.TestCase):
             sys.path.insert(0, str(Path(script).parent))
             import bench
 
+            def begin_intake(date):
+                assert date == "dec04"
+                assert list(work.glob("load-*")), "J1 did not create its replay directory"
+                raise RuntimeError("O4/J1 reached mixed Loghub intake setup")
+
+            def begin_search(name):
+                assert name == "bog-v8.3.0"
+                assert (work / "k8s").is_dir(), "J2 did not create its first raw-search workspace"
+                raise RuntimeError("O4/J2 reached raw-search comparator setup")
+
             quota = Mock()
             quota.exists.return_value = True
             quota.read_text.return_value = f"{limit} 100000"
@@ -90,9 +100,9 @@ class JourneysTest(unittest.TestCase):
             with patch.object(bench, "Path", return_value=quota), \
                  patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True), \
                  patch.object(os, "sched_setaffinity", create=True) as affinity, \
-                 patch.object(bench, "FIXTURES", Path(work) / "unavailable"), \
+                 patch.object(bench, "mixed", side_effect=begin_intake), \
                  patch.object(bench, "shell", return_value=b"ext4"), \
-                 patch.object(bench, "bundled", side_effect=RuntimeError("missing smoke baseline")), \
+                 patch.object(bench, "bundled", side_effect=begin_search), \
                  patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01"}):
                 try:
                     runpy.run_path(script, run_name="__main__")
@@ -104,7 +114,8 @@ class JourneysTest(unittest.TestCase):
                         affinity.assert_not_called()
                     raise
             """)
-        outcomes = {"J1": "FileNotFoundError", "J2": "missing smoke baseline"}
+        outcomes = {"J1": "O4/J1 reached mixed Loghub intake setup",
+                    "J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()

@@ -127,11 +127,19 @@ as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
 A missing or unwritable mount produces an infrastructure error. Confirm the
 claim is Bound, then use a new workflow run to pick up the controller change.
-Inspect the new Job for a four-CPU request and limit, the node selector,
-and the workload claim. The running pod should report `Guaranteed` in
-`status.qosClass` and expose at least four CPUs in `Cpus_allowed_list` in
-`/proc/self/status`. If a new Job still has a one-CPU limit, check the image
-on `kslip-system/deployment/kslip-controller` and its rollout status.
+Check the new Job against the live cluster with kubectl and jq.
+
+```sh
+infrastructure/check_bog84_o4_job.sh kagent "$job"
+```
+
+The check verifies the rollout, Job resources, worker and bound claim.
+A healthy stock controller rollout can still generate a one-CPU Job.
+The running pod should report `Guaranteed` in `status.qosClass` and expose
+at least four CPUs in `Cpus_allowed_list` in `/proc/self/status`. On
+cgroup v2 the verifier's `/sys/fs/cgroup/cpu.max` must expose a finite
+quota of at least four CPUs or report `max`. The frozen journeys check
+the visible CPU quota and affinity before starting their workloads.
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
