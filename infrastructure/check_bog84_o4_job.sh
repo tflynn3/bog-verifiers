@@ -4,12 +4,17 @@ set -eu
 
 runtime=false
 rollout=false
+standalone=false
+if [ "${1:-}" = --standalone ]; then
+    standalone=true
+    shift
+fi
 if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
 fi
-if [ "$#" -ne 2 ] || { "$runtime" && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE" >&2
+if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE" >&2
     exit 2
 fi
 
@@ -45,26 +50,29 @@ if ! kube -n "$namespace" get pvc bog-84-workload -o json |
     failed=1
 fi
 
-if "$rollout"; then
-    [ "$failed" -eq 0 ] || exit 2
-    kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
-    kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
-else
-    kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
-fi
-if ! image=$(kube -n kslip-system get deployment kslip-controller \
-    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
-    failed=1
-fi
-case "$image" in
-    ""|ghcr.io/kslip-dev/kslip:v0.3.1)
-        echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
+image=
+if ! "$standalone"; then
+    if "$rollout"; then
+        [ "$failed" -eq 0 ] || exit 2
+        kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
+        kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
+    else
+        kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
+    fi
+    if ! image=$(kube -n kslip-system get deployment kslip-controller \
+        -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
         failed=1
-        ;;
-esac
-if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
-    echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
-    failed=1
+    fi
+    case "$image" in
+        ""|ghcr.io/kslip-dev/kslip:v0.3.1)
+            echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
+            failed=1
+            ;;
+    esac
+    if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
+        echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
+        failed=1
+    fi
 fi
 
 if [ -z "$job" ]; then
@@ -77,12 +85,16 @@ if ! job_spec=$(kube -n "$namespace" get job "$job" -o json); then
     exit 2
 fi
 if ! printf '%s\n' "$job_spec" | jq -e '
+    def param($env; $name):
+        [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
+        | map(select(. != null and . != "")) | first // "";
     .spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
-    ($verify.env | map({key: .name, value: .value}) | from_entries) as $env |
-    (($env.KSLIP_PARAM_JOURNEYS // "") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
-    ($env.KSLIP_PARAM_BOG84_HOST // "") as $host |
-    $env.KSLIP_PARAM_MODE == "journeys" and
+    (($verify.env // []) | map({key: .name, value: .value}) | from_entries) as $env |
+    (param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
+    param($env; "BOG84_HOST") as $host |
+    param($env; "BOG84_CLICKHOUSE") as $clickhouse |
+    param($env; "MODE") == "journeys" and
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
@@ -97,13 +109,13 @@ if ! printf '%s\n' "$job_spec" | jq -e '
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
-    (if ($ids | index("bog/8.4/O2/J3")) and ($env.KSLIP_PARAM_BOG84_DENSITY // "") == "" then
+    (if ($ids | index("bog/8.4/O2/J3")) and param($env; "BOG84_DENSITY") == "" then
         any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
             .mountPath == "/fixtures/density" and .readOnly == true)
      else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
-        ($env.KSLIP_PARAM_BOG84_CLICKHOUSE // "") != "" and
-        (if $env.KSLIP_PARAM_BOG84_CLICKHOUSE == "/bog-tools/clickhouse" then
+        $clickhouse != "" and
+        (if $clickhouse == "/bog-tools/clickhouse" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "tools" and
                 .mountPath == "/bog-tools" and .readOnly == true)
          else true end)
@@ -116,7 +128,12 @@ if ! printf '%s\n' "$job_spec" | jq -e '
         ([$pod.volumes[]? | select(.name == $mount) | .persistentVolumeClaim.claimName] | first) as $claim |
         "node=\($pod.nodeSelector["kubernetes.io/hostname"] // "unset") workloadClaim=\($claim // "unset") cpuRequest=\($verify.resources.requests.cpu // "unset") cpuLimit=\($verify.resources.limits.cpu // "unset")"
     ')
-    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4. Controller image: ${image:-unknown}. Check a newly created Job after the patched rollout." >&2
+    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    if "$standalone"; then
+        echo "Check the strategic merge patch on the Job manifest before creation." >&2
+    else
+        echo "Controller image: ${image:-unknown}. Check a newly created Job after the patched rollout." >&2
+    fi
     failed=1
 fi
 
@@ -143,7 +160,7 @@ import tempfile
 
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
-from bench import cpus, tool
+from bench import FIXTURES, cpus, tool
 from journeys import (BOG84_DENSITY, BOG84_O4_WORKLOAD_ENV, BOG84_WORKDIR_PARAM,
                       bog84_density_bundle, bog84_intake_root)
 
@@ -155,12 +172,20 @@ configured = (os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM
 work = bog84_intake_root(configured, None, managed=True)
 with tempfile.TemporaryDirectory(prefix="bog-journey-", dir=work):
     print(f"Verifier UID 65532 can create a private workspace on ext4 at {work}")
-ids = {value.strip() for value in os.environ["KSLIP_PARAM_JOURNEYS"].split(",")}
+requested = os.environ.get("SLIPWAY_PARAM_JOURNEYS") or os.environ["KSLIP_PARAM_JOURNEYS"]
+ids = {value.strip() for value in requested.split(",")}
+if "bog/8.4/O4/J1" in ids:
+    tool("victoria-logs-1.55.0")
+    fixture = FIXTURES / "loghub-84-dec04.ndjson"
+    if not fixture.is_file() or not os.access(fixture, os.R_OK):
+        raise RuntimeError(f"missing or unreadable O4/J1 fixture: {fixture}")
 if BOG84_DENSITY in ids:
     root = bog84_density_bundle(os.environ)
     print(f"O2/J3 density bundle is readable at {root}")
 if ids & {"bog/8.4/O4/J2", "bog/8.4/O2/J2"}:
-    ch = tool("clickhouse", "KSLIP_PARAM_BOG84_CLICKHOUSE")
+    parameter = ("SLIPWAY_PARAM_BOG84_CLICKHOUSE" if os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE")
+                 else "KSLIP_PARAM_BOG84_CLICKHOUSE")
+    ch = tool("clickhouse", parameter)
     version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)
     if not re.search(r"\b26\.12\.1\.1370\b", version):
         raise RuntimeError(f"expected ClickHouse 26.12.1.1370, got {version.strip()}")

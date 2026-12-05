@@ -174,6 +174,58 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
 
+    @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
+    def test_bog84_o4_standalone_patch_provisions_the_requested_journeys(self):
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        container = {
+            "name": "verify", "image": "example.invalid/pinned-verifier",
+            "env": [{"name": "SLIPWAY_PARAM_MODE", "value": "journeys"},
+                    {"name": "SLIPWAY_PARAM_JOURNEYS", "value": ", ".join(ids)},
+                    {"name": "SLIPWAY_PARAM_COMMIT", "value": "1" * 40}],
+            "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
+                          "limits": {"cpu": "1", "memory": "1Gi"}},
+        }
+        manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "archive-o4"},
+                    "spec": {"template": {"spec": {"containers": [container], "restartPolicy": "Never"}}}}
+        infrastructure = ROOT / "infrastructure"
+        patched = subprocess.run(
+            ["kubectl", "patch", "--local", "--type=strategic", "-f", "-", "-o", "json",
+             "--patch-file", str(infrastructure / "bog-8.4-o4-job.patch.yaml")],
+            input=json.dumps(manifest), check=True, capture_output=True, text=True, timeout=5,
+        )
+        [result] = json.loads(patched.stdout)["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(result["image"], container["image"])
+        self.assertTrue(all(item in result["env"] for item in container["env"]))
+        self.assertNotIn("/fixtures/density", {mount["mountPath"] for mount in result["volumeMounts"]})
+
+        base = Path(self.tmp.name)
+        kubectl = base / "kubectl"
+        kubectl.write_text(dedent("""\
+            #!/bin/sh
+            case " $* " in
+                *" get node "*) printf '%s' '{"metadata":{"labels":{"kubernetes.io/hostname":"bog-linux-01"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}' ;;
+                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"}}' ;;
+                *" get job "*) cat "$JOB_SPEC" ;;
+                *) echo "unexpected kubectl call: $*" >&2; exit 1 ;;
+            esac
+            """))
+        kubectl.chmod(0o755)
+        job_spec = base / "job.json"
+        env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}", JOB_SPEC=str(job_spec))
+        command = [str(infrastructure / "check_bog84_o4_job.sh"), "--standalone", "kagent", "archive-o4"]
+        for spec, code in ((json.dumps(manifest), 2), (patched.stdout, 0)):
+            with self.subTest(code=code):
+                job_spec.write_text(spec)
+                proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                if code == 2:
+                    self.assertIn("cpuRequest=100m cpuLimit=1", proc.stderr)
+                self.assertNotIn("unexpected kubectl call", proc.stderr)
+
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env={
+            item["name"]: item["value"] for item in result["env"]
+        })
+
     @unittest.skipUnless(shutil.which("jq"), "requires jq for the Kubernetes Job checker")
     def test_bog84_controller_rollout_requires_worker_claim_and_matching_digest(self):
         base = Path(self.tmp.name)
@@ -305,7 +357,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_native_cpu_and_workspace_smoke(self):
         self.check_bog84_workload_setup((("native", 0),), native=True)
 
-    def check_bog84_workload_setup(self, cpu_cases, *, native=False):
+    def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -388,7 +440,19 @@ class JourneysTest(unittest.TestCase):
         run = subprocess.run
         workload = Path(self.tmp.name).resolve() / "workload"
         workload.mkdir()
-        ids = [f"bog/8.4/{suffix}" for suffix in outcomes]
+        ids = selected_ids or [f"bog/8.4/{suffix}" for suffix in outcomes]
+        env = {
+            "KSLIP_RUN_UID": "benchmark-job",
+            "SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
+            "SLIPWAY_PARAM_BOG84_WORKDIR": "",
+            "KSLIP_PARAM_BOG84_WORKDIR": "",
+            "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
+            "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
+            "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse",
+            **(job_env or {}),
+            # A private test directory stands in for the external volume mount.
+            "BOG84_O4_WORKLOAD": str(workload),
+        }
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
@@ -398,14 +462,7 @@ class JourneysTest(unittest.TestCase):
 
                 filesystem_probe = (nullcontext() if native else
                                     patch.object(journeys.subprocess, "check_output", return_value="ext4"))
-                with filesystem_probe, patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
-                                             "KSLIP_RUN_UID": "benchmark-job",
-                                             "SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
-                                             "SLIPWAY_PARAM_BOG84_WORKDIR": "",
-                                             "KSLIP_PARAM_BOG84_WORKDIR": "",
-                                             "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
-                                             "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
-                                             "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"}), \
+                with filesystem_probe, patch.dict(os.environ, env), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \
@@ -419,7 +476,8 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(report["status"], "infra_error")
                 self.assertFalse((profile_work / "passed").exists())
                 self.assertEqual([entry["name"] for entry in results], ids)
-                for result, expected in zip(results, outcomes.values()):
+                for result in results:
+                    expected = outcomes[result["name"].removeprefix("bog/8.4/")]
                     self.assertEqual(result["status"], "infra_error", result)
                     diagnostic = result["diagnostic"]
                     self.assertIn("journey harness exited 2: harness error: ", diagnostic)

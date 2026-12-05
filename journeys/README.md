@@ -186,6 +186,17 @@ in the same command. Provision both `tools` and `density` on the claim
 before creating the Job. The patch mounts both and sets the provisioned
 ClickHouse path.
 
+For a standalone Job that runs O4/J1 and O4/J2, use
+[the O4 strategic merge patch](../infrastructure/bog-8.4-o4-job.patch.yaml).
+It mounts ext4 scratch and the ClickHouse executable from the workload claim.
+Check the resulting Job and its running verifier on the qualified cluster.
+
+```sh
+kubectl patch --local --type=strategic -f verifier-job.yaml \
+  --patch-file infrastructure/bog-8.4-o4-job.patch.yaml -o yaml
+infrastructure/check_bog84_o4_job.sh --standalone --runtime kagent "$job"
+```
+
 The patch sets the verifier's UID/GID to 65532. If the Job uses init
 containers, match each container's CPU and memory requests
 to its limits for Guaranteed QoS. For controller-generated Jobs, deploy the
