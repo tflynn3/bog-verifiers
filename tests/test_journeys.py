@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from textwrap import dedent
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -62,6 +63,53 @@ class JourneysTest(unittest.TestCase):
         ids, bad = journeys.requested_journeys(" bog/0.1/O1/J1, bog/0.1/O1/J1,,bog/O1/J1 ")
         self.assertEqual(ids, ["bog/0.1/O1/J1", "bog/O1/J1"])
         self.assertEqual(bad, ["bog/O1/J1"])
+
+    def test_bog84_o4_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
+        registry = journeys.load_registry(ROOT / "journeys")
+        # Stop at a missing dependency to exercise startup without replaying a benchmark.
+        smoke = dedent("""
+            import os
+            from pathlib import Path
+            import runpy
+            import sys
+            from unittest.mock import Mock, patch
+
+            script, limit, work = sys.argv[1:]
+            sys.path.insert(0, str(Path(script).parent))
+            import bench
+
+            quota = Mock()
+            quota.exists.return_value = True
+            quota.read_text.return_value = f"{limit} 100000"
+            sys.argv = [script, "--bog", "/unused", "--workdir", work]
+            with patch.object(bench, "Path", return_value=quota), \
+                 patch.object(os, "sched_getaffinity", return_value=set(range(4)), create=True), \
+                 patch.object(os, "sched_setaffinity", create=True) as affinity, \
+                 patch.object(bench, "FIXTURES", Path(work) / "unavailable"), \
+                 patch.object(bench, "shell", return_value=b"ext4"), \
+                 patch.object(bench, "bundled", side_effect=RuntimeError("missing smoke baseline")), \
+                 patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
+                                         "SLIPWAY_PARAM_BOG84_WORKDIR": work}):
+                try:
+                    runpy.run_path(script, run_name="__main__")
+                except SystemExit:
+                    if limit == "400000":
+                        affinity.assert_called_once_with(0, [0, 1, 2, 3])
+                        assert os.environ["GOMAXPROCS"] == "4"
+                    else:
+                        affinity.assert_not_called()
+                    raise
+            """)
+        outcomes = {"J1": "FileNotFoundError", "J2": "missing smoke baseline"}
+        for suffix, expected in outcomes.items():
+            path = ROOT / "journeys" / registry[f"bog/8.4/O4/{suffix}"]
+            for limit, diagnostic in (("100000", "cgroup CPU quota is 100000/100000"),
+                                      ("400000", expected)):
+                with self.subTest(journey=suffix, quota=limit), tempfile.TemporaryDirectory() as work:
+                    proc = subprocess.run([sys.executable, "-B", "-c", smoke, str(path), limit, work],
+                                          capture_output=True, text=True, timeout=5)
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn(diagnostic, proc.stdout)
 
     def test_pass_fail_and_harness_errors_are_distinguished(self):
         results = {r["name"]: r for r in self.run_ids(

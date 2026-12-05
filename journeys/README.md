@@ -91,6 +91,21 @@ Select the run with `SLIPWAY_PARAM_BOG84_HOST`. O4/J1 uses bog-linux-01.
 Performance journeys need four CPUs. The image packages the checksum-checked
 mixed Loghub inputs, v8.3.0, VictoriaLogs, SQLite, and DuckDB with httpfs.
 
+For managed O4 runs, apply the [Slipway controller patch](../infrastructure/slipway-bog-8.4-o4-job.patch)
+to Slipway revision `64a154918cad31e853e5c0966960f1f0fee80128` and deploy the
+controller build. The patch sets a four-CPU request and limit on
+`bog-blackbox` journey Jobs selecting O4/J1 or O4/J2. An image rebuild alone
+cannot change the Job's CPU limit.
+
+On the schedulable `bog-linux-01` worker, back `/srv/bog-84-workload` with
+ext4. Create a `scratch` subdirectory writable by UID 65532, and install the
+executable Linux ClickHouse 26.12.1.1370 multicall binary as
+`tools/clickhouse`. Apply the [local volume and claim](../infrastructure/bog-8.4-o4-storage.yaml)
+in the verifier Job namespace (the supplied manifest uses `kagent`). The
+Job binds `scratch` at `/bog-workload` for the runner's private work
+directories and mounts the tools read-only for O4/J2. Confirm the claim is
+Bound and the generated Job requests four CPUs before retrying.
+
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
 For O2/J3, build the density bundle offline from the four Zenodo 8196385

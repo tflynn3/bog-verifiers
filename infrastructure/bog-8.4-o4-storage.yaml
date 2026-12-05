@@ -1,0 +1,36 @@
+# Back /srv/bog-84-workload on bog-linux-01 with ext4.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bog-84-workload
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: kagent
+    name: bog-84-workload
+  local:
+    path: /srv/bog-84-workload
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [bog-linux-01]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: kagent
+  name: bog-84-workload
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: bog-84-workload
+  resources:
+    requests:
+      storage: 20Gi
