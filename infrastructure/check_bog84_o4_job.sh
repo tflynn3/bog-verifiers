@@ -122,7 +122,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, "/verifier/journeys/8.4")
+sys.path.insert(0, "/verifier")
 from bench import cpus, tool
+from journeys import BOG84_DENSITY, bog84_density_bundle
 
 cpus()
 work = Path(os.environ["BOG84_O4_WORKLOAD"])
@@ -132,6 +134,9 @@ fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", work]
 if fs != "ext4":
     raise RuntimeError(f"expected ext4 at {work}, got {fs}")
 ids = {value.strip() for value in os.environ["KSLIP_PARAM_JOURNEYS"].split(",")}
+if BOG84_DENSITY in ids:
+    root = bog84_density_bundle(os.environ)
+    print(f"O2/J3 density bundle is readable at {root}")
 if ids & {"bog/8.4/O4/J2", "bog/8.4/O2/J2"}:
     ch = tool("clickhouse", "KSLIP_PARAM_BOG84_CLICKHOUSE")
     version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)

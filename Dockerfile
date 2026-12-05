@@ -249,7 +249,7 @@ RUN python3 -B /verifier/journeys/7.2/dataset.py /verifier/corpus \
     && zstd -q -T1 -3 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level3.zst \
     && zstd -q -T1 -19 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level19.zst \
     && rm /verifier/corpus/bog-7.2-comparators.ndjson
-RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du \
+RUN chmod 0755 /verifier/verify.sh && command -v git && command -v python3 && command -v timeout && command -v du && command -v sha256sum \
     && command -v chromium && command -v zstd && test -x /verifier/bog-v0.2.0 && test -x /verifier/bog-v1.23.0 \
     && test -x /verifier/bog-v2.1.0 && test -x /verifier/bog-v5.4.0 && test -x /verifier/bog-v6.1.0 \
     && test -x /verifier/bog-v6.2.0 && test -x /verifier/bog-v6.3.0 && test -x /verifier/bog-v7.0.0 \

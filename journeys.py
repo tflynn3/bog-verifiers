@@ -16,6 +16,7 @@ evidence for Bog 8.3 buffered intake refusals.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,28 @@ BOG84_HOST_PARAM = "SLIPWAY_PARAM_BOG84_HOST"
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
+BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
+BOG84_DENSITY_MOUNT = Path("/fixtures/density")
+
+
+def bog84_density_bundle(env):
+    """Resolve and check the launch inputs without repeating the frozen SHA-256 check."""
+    root = Path(env.get(BOG84_DENSITY_PARAM) or env.get("KSLIP_PARAM_BOG84_DENSITY")
+                or BOG84_DENSITY_MOUNT)
+    if not shutil.which("sha256sum", path=env.get("PATH")):
+        raise ValueError("O2/J3 requires sha256sum on PATH")
+    try:
+        root = root.resolve(strict=True)
+        for name in ("SHA256SUMS", "density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst"):
+            entry = root / name
+            if not entry.is_file() or not os.access(entry, os.R_OK):
+                raise ValueError(f"missing or unreadable file: {entry}")
+        clp = root / "clp"
+        if not clp.is_dir() or not os.access(clp, os.R_OK | os.X_OK):
+            raise ValueError(f"missing or unreadable directory: {clp}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"check the density bundle at {root}: {exc}") from exc
+    return root
 
 
 def requested_journeys(raw):
@@ -110,7 +133,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
-    bog84_host = os.environ.get(BOG84_HOST_PARAM, "bog-linux-01")
+    bog84_host = os.environ.get(BOG84_HOST_PARAM) or "bog-linux-01"
     bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or bog84_host == "bog-linux-01")
     bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
@@ -152,15 +175,18 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
         if bog84_root:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
-        param = (
-            "BOG84_CLICKHOUSE" if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}
-            else "BOG84_DENSITY" if journey_id == BOG84_DENSITY else None
-        )
-        if param and not os.environ.get("SLIPWAY_PARAM_" + param):
-            value = os.environ.get("KSLIP_PARAM_" + param)
+        if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
+            value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
             if value:
                 env = dict(os.environ if env is None else env)
-                env["SLIPWAY_PARAM_" + param] = value
+                env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] = value
+        if journey_id == BOG84_DENSITY:
+            env = dict(os.environ if env is None else env)
+            try:
+                env[BOG84_DENSITY_PARAM] = str(bog84_density_bundle(env))
+            except ValueError as exc:
+                return {"name": journey_id, "status": "infra_error",
+                        "diagnostic": f"harness error: {exc}"}
         if observed and procs:
             env = dict(os.environ if env is None else env, GOMAXPROCS=procs)
         started = time.monotonic()
@@ -225,9 +251,6 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             else:
                 diagnostic += ("; check the new Job's four-CPU request and limit and the rollout of "
                                "the patched kslip controller")
-        if journey_id == BOG84_DENSITY and "FileNotFoundError" in message:
-            root = (env or os.environ).get("SLIPWAY_PARAM_BOG84_DENSITY") or "/fixtures/density"
-            diagnostic += f"; check the density bundle at {root} and sha256sum on PATH"
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
                 "diagnostic": diagnostic, **extra}
 

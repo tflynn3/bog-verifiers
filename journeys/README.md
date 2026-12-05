@@ -152,11 +152,11 @@ reports its actual CPU request and limit and exits with status 2.
 Run the runtime check while the verifier Pod is running. It checks the
 owned Pod for Guaranteed QoS and runs the frozen CPU qualification inside
 the verifier container. It also checks the writable ext4 workspace and
-the ClickHouse version when required, without starting a benchmark.
+the ClickHouse version or density bundle readability when required, without starting a benchmark.
 
-To smoke test the two frozen O4 entry points on the existing Linux runner,
+To smoke test the frozen O1/J3, O2/J2 and O4 entry points on the existing Linux runner,
 run this from the verifier checkout. It runs the real affinity and workspace
-checks and stops at intake or comparator setup before running either benchmark.
+checks and stops at intake or comparator setup before running the benchmarks.
 
 ```sh
 bog-linux run -- env BOG84_NATIVE_SMOKE=1 python3 -B -m unittest \
@@ -172,11 +172,15 @@ archives with the CLP core executable and zstd on PATH.
 python3 -B journeys/8.4/density_fixture.py <archives> <new-bundle-directory> <clp-core-executable>
 ```
 
-For managed O2/J3 runs, place the generated bundle at
-`/srv/bog-84-workload/density` on the worker. Include `SHA256SUMS`,
-`density.json`, `density.ndjson`, both zstd prefixes, and the `clp/` output.
-Ensure UID 65532 can traverse the directories and read the bundle, and run
-`sha256sum -c SHA256SUMS` from the bundle directory before creating the Job.
+For managed O2/J3 runs, build and publish the bundle on the worker before
+creating the Job. This invokes the same frozen builder and verifies the checksums
+before publishing the complete directory at `/srv/bog-84-workload/density`.
+
+```sh
+sh infrastructure/provision_bog84_density.sh "$archives" "$clp_core" /srv/bog-84-workload
+```
+
+Ensure UID 65532 can traverse the directories and read the bundle.
 The patched controller mounts this subdirectory read-only at
 `/fixtures/density`. An explicit `bog84_density` Job parameter selects a
 bundle already mounted at that path inside the verifier. For native runs,

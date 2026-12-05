@@ -182,10 +182,9 @@ class JourneysTest(unittest.TestCase):
                     raise
             """)
         outcomes = {"O1/J3": "O1/J3 reached mixed Loghub intake setup",
+                    "O2/J2": "O2/J2 reached mixed Loghub search setup",
                     "O4/J1": "O4/J1 reached mixed Loghub intake setup",
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
-        if not native:
-            outcomes["O2/J2"] = "O2/J2 reached mixed Loghub search setup"
         run = subprocess.run
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()
@@ -238,11 +237,14 @@ class JourneysTest(unittest.TestCase):
         meta.write_text(json.dumps({"cold": 0, "hot": 1999743, "clp_version": "smoke"}))
         prefix = bundle / "prefix-19.zst"
         prefix.write_bytes(b"smoke")
+        prefix3 = bundle / "prefix-3.zst"
+        prefix3.write_bytes(b"smoke")
+        (bundle / "clp").mkdir()
         fixture = bundle / "density.ndjson"
         fixture.write_bytes(b'{"line":"ssh witness"}\n' * (1 + 64 * 32))
         (bundle / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-            for path in (meta, prefix, fixture)
+            for path in (meta, prefix, prefix3, fixture)
         ))
         smoke = dedent("""
             from pathlib import Path
@@ -270,18 +272,40 @@ class JourneysTest(unittest.TestCase):
         def start_child(command, **kwargs):
             return run([*command[:2], "-c", smoke, *command[2:]], **kwargs)
 
-        for density, expected in (
-            (bundle / "missing", "check the density bundle at"),
-            (bundle, "O2/J3 read the verified bundle and reached archive setup"),
+        reached = "O2/J3 read the verified bundle and reached archive setup"
+        for canonical, managed, expected, launched in (
+            ("", str(bundle / "missing"), "check the density bundle at", False),
+            ("", str(bundle), reached, True),
+            (str(bundle), str(bundle / "ignored"), reached, True),
+            ("", "", reached, True),
         ):
-            with self.subTest(density=density), \
-                 patch.dict(os.environ, {"KSLIP_PARAM_BOG84_DENSITY": str(density),
-                                         "SLIPWAY_PARAM_BOG84_DENSITY": ""}), \
-                 patch.object(journeys.subprocess, "run", side_effect=start_child):
+            with self.subTest(canonical=canonical, managed=managed), \
+                 patch.dict(os.environ, {"KSLIP_PARAM_BOG84_DENSITY": managed,
+                                         "SLIPWAY_PARAM_BOG84_DENSITY": canonical}), \
+                 patch.object(journeys, "BOG84_DENSITY_MOUNT", bundle), \
+                 patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
                 result, = journeys.run_journeys(["bog/8.4/O2/J3"], registry, self.binary,
                                                 directory=directory, timeout=5)
+                self.assertEqual(child.call_count, int(launched))
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
+
+        fixture.write_bytes(b"damaged")
+        with patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_DENSITY": str(bundle)}), \
+             patch.object(journeys.subprocess, "run", side_effect=start_child):
+            result, = journeys.run_journeys([journeys.BOG84_DENSITY], registry, self.binary,
+                                            directory=directory, timeout=5)
+        self.assertEqual(result["status"], "infra_error", result)
+        self.assertIn("CalledProcessError", result["diagnostic"])
+        self.assertIn("sha256sum", result["diagnostic"])
+
+        with patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_DENSITY": str(bundle)}):
+            prefix3.unlink()
+            with self.assertRaisesRegex(ValueError, "missing or unreadable file: .*prefix-3.zst"):
+                journeys.bog84_density_bundle(os.environ)
+            with patch.object(journeys.shutil, "which", return_value=None):
+                with self.assertRaisesRegex(ValueError, "requires sha256sum on PATH"):
+                    journeys.bog84_density_bundle(os.environ)
 
     def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
         directory = ROOT / "journeys"
