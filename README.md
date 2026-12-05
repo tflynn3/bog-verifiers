@@ -92,8 +92,9 @@ scratch. On the Kubernetes worker, run
 `/srv/bog-84-workload/scratch` and check writes as UID/GID 65532. Bind the
 [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml) in the
 verifier Job's namespace. The Job mounts the claim's `scratch` subdirectory
-at `/bog-workload`. An explicit `BOG84_WORKDIR` parameter takes precedence
-and must point to writable ext4 in the pod.
+at `/bog-workload`. The patched controller sets `BOG84_WORKDIR` to that
+mount unless the Job supplies an explicit override. An override must point to
+writable ext4 in the pod.
 
 Managed runs require the patched kslip controller described below. To
 prepare a retry from an existing Job and check the destination cluster, run

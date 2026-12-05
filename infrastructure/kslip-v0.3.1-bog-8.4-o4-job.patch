@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,87 @@
+@@ -423,7 +423,96 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -27,12 +27,12 @@
 +	if params["MODE"] != "journeys" {
 +		return
 +	}
-+	var benchmark, clickhouse, density bool
++	var benchmark, clickhouse, density, localIntake bool
 +	for id := range strings.SplitSeq(params["JOURNEYS"], ",") {
 +		switch strings.TrimSpace(id) {
 +		case "bog/8.4/O1/J3":
 +			if host := params["BOG84_HOST"]; host == "" || host == "bog-linux-01" {
-+				benchmark = true
++				benchmark, localIntake = true, true
 +			}
 +		case "bog/8.4/O4/J1":
 +			benchmark = true
@@ -72,6 +72,15 @@
 +	})
 +	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
++	if localIntake && params["BOG84_WORKDIR"] == "" {
++		// Pin local intake to the qualified claim. An explicit operator override still wins.
++		workspace := corev1.EnvVar{Name: "KSLIP_PARAM_BOG84_WORKDIR", Value: "/bog-workload"}
++		if index := slices.IndexFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == workspace.Name }); index >= 0 {
++			container.Env[index] = workspace
++		} else {
++			container.Env = append(container.Env, workspace)
++		}
++	}
 +	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
@@ -95,7 +104,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,141 @@
 +package workflow
 +
 +import (
@@ -137,6 +146,15 @@
 +			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool, "bog84_density": tc.density}
 +			if tc.name == "uppercase O2 parameters" {
 +				params = map[string]string{"MODE": tc.mode, "JOURNEYS": tc.ids, "BOG84_CLICKHOUSE": tc.tool, "BOG84_DENSITY": tc.density}
++			}
++			wantWorkdir := ""
++			switch tc.name {
++			case "default local O1/J3":
++				params["bog84_workdir"] = ""
++				wantWorkdir = "/bog-workload"
++			case "explicit local O1/J3":
++				params["bog84_workdir"] = "/custom/scratch"
++				wantWorkdir = "/custom/scratch"
 +			}
 +			if tc.host != "" {
 +				params["bog84_host"] = tc.host
@@ -188,6 +206,9 @@
 +			}
 +			if envValues["BOG84_O4_WORKLOAD"] != scratch.MountPath || envValues["KSLIP_PARAM_JOURNEYS"] != tc.ids {
 +				t.Fatal("missing explicit benchmark workspace")
++			}
++			if envValues["KSLIP_PARAM_BOG84_WORKDIR"] != wantWorkdir {
++				t.Fatalf("expected workspace %q, got %+v", wantWorkdir, envValues)
 +			}
 +			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool || envValues["KSLIP_PARAM_BOG84_DENSITY"] != tc.density {
 +				t.Fatalf("incorrect comparator parameter: %+v", envValues)

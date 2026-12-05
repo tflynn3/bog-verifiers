@@ -292,15 +292,18 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
         for admission in ("Job", "Pod"):
-            for regression in ("missing", "readonly"):
+            for regression in ("missing", "readonly", "workspace-parameter-removed"):
                 with self.subTest(admission=admission, regression=regression):
                     admitted = json.loads(portable.stdout)
                     spec = admitted["spec"]["template"]["spec"]
                     [verify] = spec["containers"]
                     if regression == "missing":
                         del verify["volumeMounts"]
-                    else:
+                    elif regression == "readonly":
                         verify["volumeMounts"][0]["readOnly"] = True
+                    else:
+                        verify["env"] = [item for item in verify["env"]
+                                         if not item["name"].endswith("_PARAM_BOG84_WORKDIR")]
                     if admission == "Job":
                         admitted_file.write_text(json.dumps(admitted))
                     else:
@@ -1061,6 +1064,15 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=[journeys.BOG84_INTAKE], managed_workdir=True)
 
+    def test_bog84_o1_j3_uses_controller_workspace_parameter(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            native=native, selected_ids=[journeys.BOG84_INTAKE],
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
+                     "BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
+        )
+
     def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
 
@@ -1162,13 +1174,14 @@ class JourneysTest(unittest.TestCase):
             "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
             "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
             "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse",
-            **(job_env or {}),
             # A private test directory stands in for the external volume mount.
-            "BOG84_O4_WORKLOAD": str(workload),
+            "BOG84_O4_WORKLOAD": "/bog-workload",
+            **(job_env or {}),
             "EXPECTED_SCRATCH_ROOT": str(workload),
         }
-        if env["SLIPWAY_PARAM_BOG84_WORKDIR"] == "/bog-workload":
-            env["SLIPWAY_PARAM_BOG84_WORKDIR"] = str(workload)
+        for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR", "BOG84_O4_WORKLOAD"):
+            if env[name] == "/bog-workload":
+                env[name] = str(workload)
         if managed_tmpdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")
             env[managed_tmpdir] = str(workload)

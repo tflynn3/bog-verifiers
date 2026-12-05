@@ -304,7 +304,7 @@ qualified_job() {
     param($env; "BOG84_DENSITY") as $density |
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
-        local_intake($ids; $host) and
+        local_intake($ids; $host) and $workdir != "" and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
         o2_retry($ids)
