@@ -111,6 +111,13 @@ kube() {
     kubectl --request-timeout=5s "$@"
 }
 
+same_journeys() {
+    printf '%s\n' "$1" "$2" | jq -es "$journey_params"'
+        map(.spec.template.spec.containers[] | select(.name == "verify") |
+            params | journeys(.)) | length == 2 and .[0] == .[1]
+    ' >/dev/null
+}
+
 if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$'; then
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
@@ -288,6 +295,13 @@ elif [ -n "$retry_preflight" ]; then
     [ "$failed" -eq 0 ] || exit 2
     # Inspect the destination API's admitted template without starting a pod.
     job_spec=$(kube -n "$namespace" create --dry-run=server -f "$job" -o json) || exit 2
+    if [ "$retry_preflight" = o2 ]; then
+        requested_job=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
+        if ! same_journeys "$requested_job" "$job_spec"; then
+            echo "O2 retry Job admission must preserve the selected journeys" >&2
+            exit 2
+        fi
+    fi
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
@@ -416,10 +430,9 @@ if "$manifest"; then
     exit 0
 fi
 if [ -n "$retry_preflight" ]; then
-    if [ "$retry_preflight" = o1 ] || [ "$retry_preflight" = o4 ]; then
-        # Job dry-run never exercises Pod admission. Check the effective
-        # verifier mount and resources after Pod admission as well.
-        if ! admitted_pod=$(printf '%s\n' "$job_spec" | jq -e --arg retry "$retry_preflight" '
+    # Job dry-run never exercises Pod admission. Check the effective verifier
+    # resources, mounts and journey selection after Pod admission as well.
+    if ! admitted_pod=$(printf '%s\n' "$job_spec" | jq -e --arg retry "$retry_preflight" '
             . as $job | .spec.template |
             .apiVersion = "v1" | .kind = "Pod" |
             .metadata |= (del(.name, .uid, .resourceVersion, .creationTimestamp) +
@@ -429,10 +442,10 @@ if [ -n "$retry_preflight" ]; then
             ' | kube -n "$namespace" create --dry-run=server -f - -o json) ||
            ! effective_job=$(printf '%s\n' "$admitted_pod" | jq -e '
                select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
-           ') || ! qualified_job "$effective_job"; then
-            echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, UID/GID 65532 and four-CPU benchmark provisioning" >&2
-            exit 2
-        fi
+           ') || ! qualified_job "$effective_job" ||
+       ! same_journeys "$job_spec" "$effective_job"; then
+        echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys, UID/GID 65532 and four-CPU benchmark provisioning" >&2
+        exit 2
     fi
     echo "Bog 8.4 O${retry_preflight#o} retry admission, Job resources, worker and claim verified in $namespace"
     exit 0

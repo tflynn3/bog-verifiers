@@ -162,8 +162,9 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 ```
 
 The preflight checks the worker and claim, then uses Kubernetes server-side
-dry run to verify the admitted Job's CPU settings and mounts before any pod
-starts. After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
+dry runs for both the Job and its Pod template. It checks that Pod admission
+preserves the selected journeys, four-CPU provisioning, and the required mounts.
+After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
 to check the running verifier's CPU quota and affinity, scratch filesystem,
 comparator version, and fixture checksums.
 

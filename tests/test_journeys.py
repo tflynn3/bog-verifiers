@@ -598,6 +598,10 @@ class JourneysTest(unittest.TestCase):
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" -n benchmarks create --dry-run=server -f - -o json")
+                    cat > "$POD_REQUEST"
+                    cat "$ADMITTED_POD"
+                    ;;
                 *" -n benchmarks create --dry-run=server "*) cat "$ADMITTED_JOB" ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
@@ -665,45 +669,82 @@ class JourneysTest(unittest.TestCase):
         retry_file = source.parent / "retry.json"
         retry_file.write_text(portable.stdout)
         admitted_file = source.parent / "admitted.json"
+        admitted_pod = source.parent / "admitted-pod.json"
+        pod_request = source.parent / "pod-request.json"
         preflight = [checker, "--preflight-o2", "benchmarks", str(retry_file)]
         destination_volume = self.bog84_local_volume()
         destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
         destination_env = dict(portable_env, ADMITTED_JOB=str(admitted_file),
+                               ADMITTED_POD=str(admitted_pod), POD_REQUEST=str(pod_request),
                                WORKLOAD_PV=json.dumps(destination_volume))
-        admitted_file.write_text(portable.stdout)
+        retry["metadata"].update(name="admitted-o2", uid="admitted-o2-uid")
+        admitted_file.write_text(json.dumps(retry))
+        pod_spec = retry["spec"]["template"]["spec"]
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O2 retry admission", checked.stdout)
+        requested_pod = json.loads(pod_request.read_text())
+        self.assertEqual(requested_pod["kind"], "Pod")
+        self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-o2-uid")
+        self.assertEqual(requested_pod["spec"], pod_spec)
         for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
-                                       ("density", "O2/J3 requires the density bundle")):
+                                       ("density", "O2/J3 requires the density bundle"),
+                                       ("journey selection", "O2 retry Job admission must preserve")):
             with self.subTest(admission_regression=regression):
                 admitted = json.loads(portable.stdout)
                 [verify_container] = admitted["spec"]["template"]["spec"]["containers"]
                 if regression == "cpu":
                     verify_container["resources"]["limits"]["cpu"] = "1"
-                else:
+                elif regression == "density":
                     verify_container["volumeMounts"] = [
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
+                else:
+                    next(item for item in verify_container["env"]
+                         if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
                 admitted_file.write_text(json.dumps(admitted))
                 blocked = subprocess.run(preflight, env=destination_env, capture_output=True,
                                          text=True, timeout=5)
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(diagnostic, blocked.stderr)
+        admitted_file.write_text(json.dumps(retry))
+        for regression in ("cpu", "density", "journey selection"):
+            with self.subTest(pod_admission_regression=regression):
+                admitted = json.loads(json.dumps(pod_spec))
+                [verify_container] = admitted["containers"]
+                if regression == "cpu":
+                    verify_container["resources"]["limits"]["cpu"] = "1"
+                elif regression == "density":
+                    verify_container["volumeMounts"] = [
+                        mount for mount in verify_container["volumeMounts"]
+                        if mount["mountPath"] != "/fixtures/density"
+                    ]
+                else:
+                    next(item for item in verify_container["env"]
+                         if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
+                admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": admitted}))
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("O2 retry Pod admission", blocked.stderr)
         invalid = subprocess.run(portable_command, env=dict(portable_env, BOG84_RETRY_IMAGE=mirror[:-1] + "b"),
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
         self.assertIn("mirror of the original verifier image digest", invalid.stderr)
 
+        # Launch the frozen entry points with the inputs from the Pod template
+        # accepted by the preflight, stopping at each workload's setup boundary.
+        [effective] = requested_pod["spec"]["containers"]
+        effective_env = {item["name"]: item["value"] for item in effective["env"]}
         old_limit = int(container["resources"]["limits"]["cpu"])
-        cpu_limit = int(portable_verify["resources"]["limits"]["cpu"])
+        cpu_limit = int(effective["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
                                          (str(cpu_limit * 100000), cpu_limit)),
-                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=portable_inputs)
-        density_mount, = (mount for mount in portable_verify["volumeMounts"]
+                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=effective_env)
+        density_mount, = (mount for mount in effective["volumeMounts"]
                           if mount["mountPath"] == "/fixtures/density")
-        self.check_bog84_density_launch(job_env=portable_inputs, bundle_subpath=density_mount["subPath"],
+        self.check_bog84_density_launch(job_env=effective_env, bundle_subpath=density_mount["subPath"],
                                         provision=True)
 
         result["volumeMounts"] = [mount for mount in result["volumeMounts"]
