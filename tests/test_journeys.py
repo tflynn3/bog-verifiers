@@ -100,8 +100,8 @@ class JourneysTest(unittest.TestCase):
         proc = subprocess.run([str(base / "verify.sh")], env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
-    def test_bog84_o1_intake_job_patch_preserves_workflow_inputs(self):
+    @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
+    def test_bog84_o1_intake_job_patch_provisions_the_frozen_entry_point(self):
         base = Path(self.tmp.name)
         manifest = base / "job.json"
         inputs = [{"name": "KSLIP_PARAM_MODE", "value": "journeys"},
@@ -137,6 +137,16 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(verify_container["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
         ])
+        check = ROOT / "infrastructure/check_bog84_o4_job.sh"
+        command = [str(check), "--manifest", str(manifest)]
+        unpatched = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual(unpatched.returncode, 2, unpatched.stdout + unpatched.stderr)
+        self.assertIn("workloadClaim=unset cpuRequest=100m cpuLimit=1", unpatched.stderr)
+        manifest.write_text(proc.stdout)
+        patched = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual(patched.returncode, 0, patched.stdout + patched.stderr)
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env={item["name"]: item["value"] for item in verify_container["env"]})
 
     @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):

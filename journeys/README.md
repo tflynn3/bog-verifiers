@@ -174,11 +174,17 @@ For a standalone verifier Job manifest that includes the local O1/J3, apply
 the [strategic merge patch](../infrastructure/bog-8.4-o1-j3-job.patch.yaml)
 before creation. It uses the same worker, claim and ext4 scratch as the
 managed Job and preserves the pinned verifier image and journey list.
+Check the patched manifest locally before submitting it to the cluster.
 
 ```sh
 kubectl patch --local --type=strategic -f verifier-job.yaml \
-  --patch-file infrastructure/bog-8.4-o1-j3-job.patch.yaml -o yaml
+  --patch-file infrastructure/bog-8.4-o1-j3-job.patch.yaml -o yaml > verifier-job-ext4.yaml
+infrastructure/check_bog84_o4_job.sh --manifest verifier-job-ext4.yaml
 ```
+
+The manifest check validates the Job spec locally. The cluster preflight still
+checks the deployed controller, Ready worker and bound claim. The runtime check
+for O1/J3 also checks the December 3 intake fixture and comparator executables.
 
 For a standalone Job that runs O2/J2 or O2/J3, use
 [the O2 strategic merge patch](../infrastructure/bog-8.4-o2-job.patch.yaml)

@@ -5,6 +5,7 @@ set -eu
 runtime=false
 rollout=false
 standalone=false
+manifest=false
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -14,13 +15,14 @@ if [ "${1:-}" = --runtime ]; then
     shift
 fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 --manifest JOB_FILE" >&2
     exit 2
 fi
 
 namespace=$1
 job=$2
 case "$1" in
+    --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
@@ -34,7 +36,7 @@ if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
     exit 2
 fi
-if ! kube get node bog-linux-01 -o json | jq -e '
+if ! "$manifest" && ! kube get node bog-linux-01 -o json | jq -e '
     def millicpu:
         if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
     .metadata.labels["kubernetes.io/hostname"] == "bog-linux-01" and
@@ -44,7 +46,7 @@ if ! kube get node bog-linux-01 -o json | jq -e '
     echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=bog-linux-01 with at least four allocatable CPUs" >&2
     failed=1
 fi
-if ! kube -n "$namespace" get pvc bog-84-workload -o json |
+if ! "$manifest" && ! kube -n "$namespace" get pvc bog-84-workload -o json |
     jq -e '.status.phase == "Bound"' >/dev/null; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
     failed=1
@@ -81,14 +83,16 @@ if [ -z "$job" ]; then
     exit 0
 fi
 
-if ! job_spec=$(kube -n "$namespace" get job "$job" -o json); then
-    exit 2
+if "$manifest"; then
+    job_spec=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
+else
+    job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
 if ! printf '%s\n' "$job_spec" | jq -e '
     def param($env; $name):
         [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
         | map(select(. != null and . != "")) | first // "";
-    .spec.template.spec as $pod |
+    .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     (($verify.env // []) | map({key: .name, value: .value}) | from_entries) as $env |
     (param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
@@ -99,7 +103,8 @@ if ! printf '%s\n' "$job_spec" | jq -e '
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
-    $pod.securityContext.runAsUser == 65532 and
+    ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
+    ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and
     all(($pod.containers[], $pod.initContainers[]?);
         .resources.requests.cpu != null and .resources.requests.cpu == .resources.limits.cpu and
@@ -119,7 +124,7 @@ if ! printf '%s\n' "$job_spec" | jq -e '
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "tools" and
                 .mountPath == "/bog-tools" and .readOnly == true)
          else true end)
-     else true end)
+     else true end))
 ' >/dev/null; then
     provisioning=$(printf '%s\n' "$job_spec" | jq -r '
         .spec.template.spec as $pod |
@@ -128,7 +133,11 @@ if ! printf '%s\n' "$job_spec" | jq -e '
         ([$pod.volumes[]? | select(.name == $mount) | .persistentVolumeClaim.claimName] | first) as $claim |
         "node=\($pod.nodeSelector["kubernetes.io/hostname"] // "unset") workloadClaim=\($claim // "unset") cpuRequest=\($verify.resources.requests.cpu // "unset") cpuLimit=\($verify.resources.limits.cpu // "unset")"
     ')
-    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    location=$namespace/$job
+    if "$manifest"; then
+        location=$job
+    fi
+    echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
     if "$standalone"; then
         echo "Check the strategic merge patch on the Job manifest before creation." >&2
     else
@@ -138,6 +147,10 @@ if ! printf '%s\n' "$job_spec" | jq -e '
 fi
 
 [ "$failed" -eq 0 ] || exit 2
+if "$manifest"; then
+    echo "Bog 8.4 benchmark Job manifest verified for $job"
+    exit 0
+fi
 echo "Bog 8.4 benchmark Job resources, worker and claim verified for $namespace/$job"
 if "$runtime"; then
     uid=$(printf '%s\n' "$job_spec" | jq -er '.metadata.uid') || exit 2
@@ -160,8 +173,8 @@ import tempfile
 
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
-from bench import FIXTURES, cpus, tool
-from journeys import (BOG84_DENSITY, BOG84_O4_WORKLOAD_ENV, BOG84_WORKDIR_PARAM,
+from bench import FIXTURES, bundled, cpus, tool
+from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_O4_WORKLOAD_ENV, BOG84_WORKDIR_PARAM,
                       bog84_density_bundle, bog84_intake_root)
 
 cpus()
@@ -174,11 +187,16 @@ with tempfile.TemporaryDirectory(prefix="bog-journey-", dir=work):
     print(f"Verifier UID 65532 can create a private workspace on ext4 at {work}")
 requested = os.environ.get("SLIPWAY_PARAM_JOURNEYS") or os.environ["KSLIP_PARAM_JOURNEYS"]
 ids = {value.strip() for value in requested.split(",")}
-if "bog/8.4/O4/J1" in ids:
+if BOG84_INTAKE in ids:
+    bundled("bog-v8.3.0")
+    tool("sqlite3")
+if ids & {BOG84_INTAKE, "bog/8.4/O4/J1"}:
     tool("victoria-logs-1.55.0")
-    fixture = FIXTURES / "loghub-84-dec04.ndjson"
-    if not fixture.is_file() or not os.access(fixture, os.R_OK):
-        raise RuntimeError(f"missing or unreadable O4/J1 fixture: {fixture}")
+    for journey, date in ((BOG84_INTAKE, "dec03"), ("bog/8.4/O4/J1", "dec04")):
+        if journey in ids:
+            fixture = FIXTURES / f"loghub-84-{date}.ndjson"
+            if not fixture.is_file() or not os.access(fixture, os.R_OK):
+                raise RuntimeError(f"missing or unreadable {journey} fixture: {fixture}")
 if BOG84_DENSITY in ids:
     root = bog84_density_bundle(os.environ)
     print(f"O2/J3 density bundle is readable at {root}")
