@@ -84,6 +84,25 @@ generated Job template contains the node selector and workload mount. For
 externally generated Jobs, apply the
 [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 
+### Bog 8.4 local intake benchmark Job
+
+`bog/8.4/O1/J3` on `bog-linux-01` needs four CPUs and writable ext4
+scratch. On the Kubernetes worker, run
+`sudo infrastructure/provision_bog84_o4.sh --scratch-only` to prepare
+`/srv/bog-84-workload/scratch` and check writes as UID/GID 65532. Bind the
+[local volume and claim](infrastructure/bog-8.4-o4-storage.yaml) in the
+verifier Job's namespace. The Job mounts the claim's `scratch` subdirectory
+at `/bog-workload`. An explicit `BOG84_WORKDIR` parameter takes precedence
+and must point to writable ext4 in the pod.
+
+Managed runs require the patched kslip controller described below. To
+prepare a retry from an existing Job and check the destination cluster, run
+
+```sh
+infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
+infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
+```
+
 ### Bog 8.4 O4 benchmark Jobs
 
 Both O4 journeys need a four-CPU verifier Job on `bog-linux-01`. O4/J1

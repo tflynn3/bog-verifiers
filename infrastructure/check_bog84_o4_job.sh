@@ -53,6 +53,14 @@ journey_params='
         end;
     def journeys($env):
         param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
+    def local_intake($ids; $host):
+        ($ids | index("bog/8.4/O1/J3")) != null and ($host == "" or $host == "bog-linux-01");
+    def writable_mount($pod; $verify; $path):
+        ([$verify.volumeMounts[]? | .mountPath as $mount |
+            select($path == $mount or ($path | startswith($mount + "/")))] |
+            max_by(.mountPath | length)) as $mount |
+        $mount != null and $mount.readOnly != true and
+        any($pod.volumes[]?; .name == $mount.name and .persistentVolumeClaim.readOnly != true);
     def o2_retry($ids):
         any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
         all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3");
@@ -215,12 +223,12 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
     ($verify | params) as $env |
     journeys($env) as $ids |
     param($env; "BOG84_HOST") as $host |
+    param($env; "BOG84_WORKDIR") as $workdir |
     param($env; "BOG84_CLICKHOUSE") as $clickhouse |
     param($env; "BOG84_DENSITY") as $density |
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
-        ($ids | index("bog/8.4/O1/J3")) != null and
-        ($host == "" or $host == "bog-linux-01") and
+        local_intake($ids; $host) and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
         o2_retry($ids)
@@ -242,6 +250,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true and .subPathExpr == null) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
+    (if local_intake($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
@@ -264,6 +273,14 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         location=$job
     fi
     echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    printf '%s\n' "$job_spec" | jq -r "$journey_params"'
+        .spec.template.spec as $pod |
+        ($pod.containers[] | select(.name == "verify")) as $verify |
+        ($verify | params) as $env | param($env; "BOG84_WORKDIR") as $workdir |
+        select(local_intake(journeys($env); param($env; "BOG84_HOST")) and
+            $workdir != "" and (writable_mount($pod; $verify; $workdir) | not)) |
+        "O1/J3 workspace override \($workdir) must point to a writable ext4 mount. Clear BOG84_WORKDIR to use /bog-workload."
+    ' >&2
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") |
         . as $verify | params as $env | param($env; "BOG84_DENSITY") as $density |

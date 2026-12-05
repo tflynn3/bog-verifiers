@@ -1,21 +1,26 @@
 #!/bin/sh
-# Run as root on bog-linux-01 with the pinned Linux ClickHouse executable.
+# Run as root on bog-linux-01 to prepare scratch and optionally ClickHouse.
 set -eu
 
 fail() {
-    printf 'Bog 8.4 O4 provisioning: %s\n' "$1" >&2
+    printf 'Bog 8.4 workload provisioning: %s\n' "$1" >&2
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 CLICKHOUSE_EXECUTABLE"
+[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 [ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
-[ -f "$1" ] && [ -r "$1" ] || fail "cannot read ClickHouse executable $1"
+if [ "$1" != --scratch-only ]; then
+    [ -f "$1" ] && [ -r "$1" ] || fail "cannot read ClickHouse executable $1"
+fi
 
 root=/srv/bog-84-workload
-for path in "$root" "$root/scratch" "$root/tools"; do
+for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
 done
+if [ "$1" != --scratch-only ]; then
+    [ ! -L "$root/tools" ] || fail "$root/tools is a symbolic link"
+fi
 
 require_ext4() {
     filesystem=$(findmnt -n -o FSTYPE --target "$1") || fail "cannot inspect $1"
@@ -28,13 +33,10 @@ else
     require_ext4 /srv
 fi
 install -d -m 0755 -o 0 -g 0 "$root"
-for path in "$root/scratch" "$root/tools"; do
-    if [ -e "$path" ]; then
-        require_ext4 "$path"
-    fi
-done
+if [ -e "$root/scratch" ]; then
+    require_ext4 "$root/scratch"
+fi
 install -d -m 0700 -o 65532 -g 65532 "$root/scratch"
-install -d -m 0755 -o 0 -g 0 "$root/tools"
 
 as_verifier() {
     setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs "$@"
@@ -43,6 +45,15 @@ as_verifier() {
 as_verifier sh -c 'p=$(mktemp -d "$1/.probe.XXXXXXXX") && rmdir "$p"' sh "$root/scratch" ||
     fail "UID 65532 cannot create private scratch in $root/scratch"
 
+if [ "$1" = --scratch-only ]; then
+    printf 'Prepared ext4 scratch for UID 65532 at %s\n' "$root/scratch"
+    exit 0
+fi
+
+if [ -e "$root/tools" ]; then
+    require_ext4 "$root/tools"
+fi
+install -d -m 0755 -o 0 -g 0 "$root/tools"
 stage=$(mktemp -d "$root/tools/.clickhouse.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 2' HUP INT TERM

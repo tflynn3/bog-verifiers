@@ -228,6 +228,27 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env={item["name"]: item["value"] for item in verify_container["env"]})
 
+        for workdir in ("/tmp", "/bog-workload-old", "/bog-workload"):
+            with self.subTest(workdir=workdir):
+                container["env"] = [*inputs,
+                                    {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/tmp/obsolete"},
+                                    {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": workdir}]
+                manifest.write_text(json.dumps(failed_job))
+                override = subprocess.run([str(check), "--prepare-o1", str(manifest)],
+                                          capture_output=True, text=True, timeout=5)
+                if workdir == "/bog-workload":
+                    self.assertEqual(override.returncode, 0, override.stderr)
+                    entries = json.loads(override.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
+                    env = {item["name"]: item["value"] for item in entries}
+                    # The adapter copies the effective KSLIP parameter onto the Slipway alias.
+                    env["SLIPWAY_PARAM_BOG84_WORKDIR"] = env["KSLIP_PARAM_BOG84_WORKDIR"]
+                    self.check_bog84_workload_setup((("400000", 5),), selected_ids=[journeys.BOG84_INTAKE],
+                                                   job_env=env)
+                else:
+                    self.assertEqual((override.returncode, override.stdout), (2, ""))
+                    self.assertIn(f"O1/J3 workspace override {workdir} must point to a writable ext4 mount",
+                                  override.stderr)
+
         container["env"] = [*inputs, {"name": "KSLIP_PARAM_BOG84_HOST", "value": "gcp-us-central1"}]
         manifest.write_text(json.dumps(failed_job))
         cloud = subprocess.run([str(check), "--prepare-o1", "kagent", "local-intake"], env=kube_env,
@@ -847,7 +868,7 @@ class JourneysTest(unittest.TestCase):
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
         workload = Path(self.tmp.name).resolve() / "workload"
-        workload.mkdir()
+        workload.mkdir(exist_ok=True)
         ids = selected_ids or [f"bog/8.4/{suffix}" for suffix in outcomes]
         env = {
             "KSLIP_RUN_UID": "benchmark-job",
@@ -862,6 +883,8 @@ class JourneysTest(unittest.TestCase):
             "BOG84_O4_WORKLOAD": str(workload),
             "EXPECTED_SCRATCH_ROOT": str(workload),
         }
+        if env["SLIPWAY_PARAM_BOG84_WORKDIR"] == "/bog-workload":
+            env["SLIPWAY_PARAM_BOG84_WORKDIR"] = str(workload)
         if managed_tmpdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")
             env[managed_tmpdir] = str(workload)
