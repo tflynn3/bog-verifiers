@@ -300,6 +300,9 @@ class JourneysTest(unittest.TestCase):
         inputs = {"KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_JOURNEYS": ",".join(ids),
                   "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BRANCH": "main",
                   "KSLIP_PARAM_REPOSITORY": "http://bog-git.kagent.svc.cluster.local/bog.git",
+                  "KSLIP_REPOSITORY": "http://bog-git.kagent.svc.cluster.local/leased-bog.git",
+                  "KSLIP_CANDIDATE_BRANCH": "slipway/pinned",
+                  "KSLIP_CANDIDATE_COMMIT": "2" * 40,
                   "KSLIP_PARAM_BOG84_CLICKHOUSE": "",
                   # The factory entrypoint overwrites even a nonempty Slipway alias.
                   "SLIPWAY_PARAM_JOURNEYS": ids[0],
@@ -307,6 +310,7 @@ class JourneysTest(unittest.TestCase):
         original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
                               "limits": {"cpu": "1", "memory": "1Gi"}}
         verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier@sha256:" + "a" * 64,
+                            "imagePullPolicy": "Never",
                             "env": [{"name": name, "value": value} for name, value in inputs.items()],
                             "resources": original_resources}
         init = {"name": "source-fetch", "image": "example.invalid/source-fetch", "resources": original_resources}
@@ -371,24 +375,37 @@ class JourneysTest(unittest.TestCase):
             selected_ids=ids, job_env=env,
         )
 
-        # Export the same failed Job to a qualified cluster and keep both frozen
-        # entry points runnable when the source Git endpoint is cluster-local.
+        # The destination needs both the original verifier bytes and access to
+        # the pinned source even when each was local to the source cluster.
         repository = "https://git.example/bog.git"
-        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository)
+        mirror = "benchmarks.example/verifier@sha256:" + "a" * 64
+        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks",
+                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror)
         portable = subprocess.run([*live_command, "o4-old"], env=portable_env, check=True,
                                   capture_output=True, text=True, timeout=5)
         retry = json.loads(portable.stdout)
         self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
         [container] = retry["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(container["image"], mirror)
+        self.assertEqual(container["imagePullPolicy"], "IfNotPresent")
         portable_inputs = {item["name"]: item["value"] for item in container["env"]}
         self.assertEqual(portable_inputs, dict(
             inputs, KSLIP_PARAM_REPOSITORY=repository, SLIPWAY_PARAM_REPOSITORY=repository,
+            KSLIP_REPOSITORY=repository,
             BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
             KSLIP_PARAM_ARTIFACT_DIR="/bog-workload", SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload",
         ))
         portable_inputs.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
                                 for name, value in portable_inputs.items() if name.startswith("KSLIP_")})
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=portable_inputs)
+
+        for bad_mirror in ("benchmarks.example/verifier:latest", "benchmarks.example/verifier@sha256:" + "b" * 64):
+            with self.subTest(mirror=bad_mirror):
+                blocked = subprocess.run([*live_command, "o4-old"],
+                                         env=dict(portable_env, BOG84_RETRY_IMAGE=bad_mirror),
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("mirror of the original verifier image digest", blocked.stderr)
 
         params = dict(inputs, KSLIP_PARAM_JOURNEYS=ids[0], KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay")
         verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]

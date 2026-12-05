@@ -54,7 +54,7 @@ if [ -n "$prepare" ]; then
         exit 2
     }
 fi
-if [ "$prepare" = o1 ] || [ "$prepare" = o2 ]; then
+if [ -n "$prepare" ]; then
     retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
@@ -229,9 +229,12 @@ if [ -n "$prepare" ]; then
         .spec.template.spec.initContainers[]?.resources |=
             (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory) |
         if $retry_repository != "" then
-            # Both aliases may be present. Keep the candidate branch and commit pins.
+            # A candidate lease takes precedence over the repository parameter
+            # in verify.sh. Rewrite existing lease aliases as well as parameters.
             (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
-                (map(select(.name != "KSLIP_PARAM_REPOSITORY" and .name != "SLIPWAY_PARAM_REPOSITORY")) +
+                (map(select(.name != "KSLIP_PARAM_REPOSITORY" and .name != "SLIPWAY_PARAM_REPOSITORY") |
+                     if .name == "KSLIP_REPOSITORY" or .name == "SLIPWAY_REPOSITORY"
+                     then del(.valueFrom) | .value = $retry_repository else . end) +
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |

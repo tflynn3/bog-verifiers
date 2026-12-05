@@ -144,11 +144,15 @@ infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
 
 If the source cluster has no qualified worker or claim, export the retry for
 the benchmark cluster. Set `BOG84_RETRY_REPOSITORY` when the destination
-cannot reach the original Git endpoint. The ClickHouse mount is still added
+cannot reach the original Git endpoint. Set `BOG84_RETRY_IMAGE` to a
+destination-accessible mirror at the original verifier image digest if the
+image is only loaded in the source cluster. The ClickHouse mount is still added
 for O4/J2 when it uses the provisioned comparator.
 
 ```sh
-BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
+BOG84_RETRY_NAMESPACE=benchmarks \
+BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
+BOG84_RETRY_IMAGE="registry.example/bog-verifier@${VERIFIER_DIGEST}" \
   infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
 KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks
