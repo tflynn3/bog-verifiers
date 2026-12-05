@@ -183,7 +183,9 @@ BOG84_RETRY_NAMESPACE=benchmarks \
 The preflight checks the worker and claim, then uses Kubernetes server-side
 dry runs for both the Job and its Pod template. It checks that Pod admission
 preserves the selected journeys, pinned image and source checkout, benchmark input paths,
-four-CPU provisioning, and the required mounts.
+four-CPU provisioning, and the required mounts. The standalone retry writes matching
+`KSLIP_PARAM_*` and `SLIPWAY_PARAM_*` values for the selected O2 comparators so the
+factory adapter and direct verifier entrypoint resolve the same inputs.
 After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
 to check the running verifier's CPU quota and affinity, scratch filesystem,
 comparator version, and fixture checksums.

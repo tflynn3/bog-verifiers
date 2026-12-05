@@ -89,6 +89,10 @@ journey_params='
         end;
     def journeys($env):
         param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
+    def matching_aliases($env; $name):
+        ("KSLIP_PARAM_" + $name) as $kslip |
+        ("SLIPWAY_PARAM_" + $name) as $slipway |
+        ($env | has($kslip) and has($slipway) | not) or $env[$kslip] == $env[$slipway];
     def local_intake($ids; $host):
         ($ids | index("bog/8.4/O1/J3")) != null and ($host == "" or $host == "bog-linux-01");
     def writable_mount($pod; $verify; $path):
@@ -288,6 +292,11 @@ if [ -n "$prepare" ]; then
             ((if ($env | has("KSLIP_PARAM_MODE")) then "KSLIP_PARAM_"
               else "SLIPWAY_PARAM_" end) + $key) as $name |
             .env |= (map(select(.name != $name)) + [{name: $name, value: $value}]);
+        def set_o2_input($key; $value):
+            .env |= (map(select(.name != ("KSLIP_PARAM_" + $key) and
+                               .name != ("SLIPWAY_PARAM_" + $key))) +
+                [{name: ("KSLIP_PARAM_" + $key), value: $value},
+                 {name: ("SLIPWAY_PARAM_" + $key), value: $value}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
@@ -351,6 +360,16 @@ if [ -n "$prepare" ]; then
                          set_param($env; "BOG84_DENSITY"; "/fixtures/density")
                      else . end
                  else . end)
+        else . end |
+        if $prepare == "o2" then
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
+                (params as $env | journeys($env) as $ids |
+                 if ($ids | index("bog/8.4/O2/J2")) then
+                     set_o2_input("BOG84_CLICKHOUSE"; param($env; "BOG84_CLICKHOUSE"))
+                 else . end |
+                 if ($ids | index("bog/8.4/O2/J3")) then
+                     set_o2_input("BOG84_DENSITY"; param($env; "BOG84_DENSITY"))
+                 else . end)
         else . end
     ') || exit 2
 elif "$manifest"; then
@@ -409,7 +428,10 @@ qualified_job() {
         param($env; "ARTIFACT_DIR") == "/bog-workload"
      else true end) and
     (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
-    (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($pod; $verify; $density) else true end) and
+    (if ($ids | index("bog/8.4/O2/J3")) then
+        matching_aliases($env; "BOG84_DENSITY") and density_mounted($pod; $verify; $density)
+     else true end) and
+    (if ($ids | index("bog/8.4/O2/J2")) then matching_aliases($env; "BOG84_CLICKHOUSE") else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
         (if $clickhouse == "/bog-tools/clickhouse" then

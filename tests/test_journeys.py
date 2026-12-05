@@ -796,7 +796,8 @@ class JourneysTest(unittest.TestCase):
         job_env = {item["name"]: item["value"] for item in result["env"]}
         self.assertEqual(job_env, dict(
             inputs, BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
-            KSLIP_PARAM_BOG84_DENSITY="/fixtures/density",
+            KSLIP_PARAM_BOG84_DENSITY="/fixtures/density", SLIPWAY_PARAM_BOG84_DENSITY="/fixtures/density",
+            SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
         ))
         self.assertCountEqual(result["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
@@ -882,7 +883,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(diagnostic, blocked.stderr)
         admitted_file.write_text(json.dumps(retry))
-        for regression in ("cpu", "density", "density path", "journey selection"):
+        for regression in ("cpu", "density", "density path", "clickhouse alias", "journey selection"):
             with self.subTest(pod_admission_regression=regression):
                 admitted = json.loads(json.dumps(pod_spec))
                 [verify_container] = admitted["containers"]
@@ -893,11 +894,12 @@ class JourneysTest(unittest.TestCase):
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
-                elif regression == "density path":
-                    # A path on the scratch mount can pass the volume check,
-                    # but would make the harness read a different bundle.
+                elif regression in ("density path", "clickhouse alias"):
+                    # An injected native alias still affects the direct entrypoint.
+                    alias = ("SLIPWAY_PARAM_BOG84_DENSITY" if regression == "density path"
+                             else "SLIPWAY_PARAM_BOG84_CLICKHOUSE")
                     next(item for item in verify_container["env"]
-                         if item["name"] == "KSLIP_PARAM_BOG84_DENSITY")["value"] = "/bog-workload/density"
+                         if item["name"] == alias)["value"] = "/obsolete/input"
                 else:
                     next(item for item in verify_container["env"]
                          if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
@@ -917,7 +919,7 @@ class JourneysTest(unittest.TestCase):
 
         # Launch the frozen entry points with the inputs from the Pod template
         # accepted by the preflight, stopping at each workload's setup boundary.
-        [effective] = requested_pod["spec"]["containers"]
+        [effective] = pod_spec["containers"]
         effective_env = {item["name"]: item["value"] for item in effective["env"]}
         old_limit = int(container["resources"]["limits"]["cpu"])
         cpu_limit = int(effective["resources"]["limits"]["cpu"])
@@ -944,7 +946,8 @@ class JourneysTest(unittest.TestCase):
             (journeys.BOG84_DENSITY, "BOG84_DENSITY", "/fixtures/density", {"/bog-workload", "/fixtures/density"}),
         ):
             with self.subTest(journey=journey_id, path=path):
-                env = dict(inputs, KSLIP_PARAM_JOURNEYS=journey_id, **{f"KSLIP_PARAM_{parameter}": path})
+                env = dict(inputs, KSLIP_PARAM_JOURNEYS=journey_id,
+                           **{f"KSLIP_PARAM_{parameter}": path, f"SLIPWAY_PARAM_{parameter}": "/obsolete/input"})
                 container["env"] = [{"name": name, "value": value} for name, value in env.items()]
                 source_pod = manifest["spec"]["template"]["spec"]
                 if "/custom" in expected_mounts:
@@ -958,7 +961,7 @@ class JourneysTest(unittest.TestCase):
                                           check=True, capture_output=True, text=True, timeout=5)
                 [retry] = json.loads(prepared.stdout)["spec"]["template"]["spec"]["containers"]
                 self.assertEqual({item["name"]: item["value"] for item in retry["env"]},
-                                 dict(env, BOG84_O4_WORKLOAD="/bog-workload"))
+                                 dict(env, BOG84_O4_WORKLOAD="/bog-workload", **{f"SLIPWAY_PARAM_{parameter}": path}))
                 self.assertEqual({mount["mountPath"] for mount in retry["volumeMounts"]}, expected_mounts)
                 if journey_id == journeys.BOG84_DENSITY and path == "/custom/density":
                     source_pod.pop("volumes")
