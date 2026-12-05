@@ -180,19 +180,27 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
     bog84_host = os.environ.get(BOG84_HOST_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_HOST") or "bog-linux-01"
     bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or bog84_host == "bog-linux-01")
-    bog84_root = None
+    explicit_bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
-        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+        explicit_bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+    bog84_root = explicit_bog84_root
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
-    if journey_id == "bog/8.4/O4/J2" and not bog84_root and BOG84_WORKLOAD_MOUNT.is_dir():
-        # Use the workload volume when the launcher mounts it without an alias.
-        bog84_root = BOG84_WORKLOAD_MOUNT
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
+    bog84_o4_search = journey_id == "bog/8.4/O4/J2"
     extra = {"host": host} if observed else {}
     try:
         if bog84_local_intake:
             workspace = bog84_intake_workspace(work)
+        elif bog84_o4_search and not explicit_bog84_root:
+            # Share O4's provisioned scratch discovery. Standalone raw search
+            # without a workload mount can still use ordinary temporary storage.
+            try:
+                workspace = bog84_intake_workspace(work)
+            except ValueError:
+                if bog84_root or BOG84_WORKLOAD_MOUNT.is_dir():
+                    raise
+                workspace = tempfile.TemporaryDirectory(prefix="bog-journey-")
         elif local_ext4:
             workspace = bog83_ext4_workspace(work)
         else:
@@ -203,9 +211,10 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                       f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                       f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
-        elif bog84_local_intake:
+        elif bog84_local_intake or bog84_o4_search:
+            workspace_kind = "writable ext4" if bog84_local_intake else "writable"
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
-                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a writable ext4 "
+                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a {workspace_kind} "
                       f"directory via {BOG84_WORKDIR_PARAM}, the runner's temporary directory, "
                       "the verifier workspace, or the configured artifact directory")
         return {"name": journey_id, "status": "infra_error", **extra,
@@ -234,7 +243,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         env = None
         if local_ext4 or (observed and configured):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
-        if bog84_root or bog84_local_intake:
+        if bog84_root or bog84_local_intake or bog84_o4_search:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})

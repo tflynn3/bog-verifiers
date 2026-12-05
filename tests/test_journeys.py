@@ -1373,7 +1373,8 @@ class JourneysTest(unittest.TestCase):
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_intake_with_managed_tmpdir(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
-                                       selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
+                                       selected_ids=[journeys.BOG84_INTAKE, *sorted(journeys.BOG84_O4_JOURNEYS)],
+                                       managed_tmpdir="TMPDIR")
 
     def test_bog84_o1_j3_reaches_intake_with_managed_tmp(self):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
@@ -1415,8 +1416,12 @@ class JourneysTest(unittest.TestCase):
                      "BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
         )
 
-    def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
-        self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
+    def test_bog84_o4_journeys_execute_with_managed_ext4_scratch(self):
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        self.check_bog84_workload_setup((("100000", 4), ("400000", 4)),
+                                       selected_ids=ids, managed_tmpdir="TMPDIR")
+        self.check_bog84_workload_setup((("400000", 4),),
+                                       selected_ids=ids, managed_artifact_dir=True)
 
     def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):
         self.check_bog84_workload_setup(
