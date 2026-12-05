@@ -3,7 +3,7 @@
 set -eu
 
 runtime=false
-runtime_o1=false
+runtime_retry=
 rollout=false
 standalone=false
 manifest=false
@@ -11,7 +11,7 @@ prepare=
 source_namespace=
 workflow_step=
 retry_preflight=
-storage=false
+storage=
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -32,10 +32,10 @@ if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
-        --runtime-o1)
+        --runtime-o1|--runtime-o2)
             standalone=true
             runtime=true
-            runtime_o1=true
+            runtime_retry=${1#--runtime-}
             set -- "$2" "$3"
             ;;
         --preflight-o1|--preflight-o2|--preflight-o4)
@@ -51,7 +51,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 --runtime-o1 NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1|--storage-o2} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -61,7 +61,7 @@ case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
-    --storage-o1) storage=true; standalone=true; namespace=$2; job= ;;
+    --storage-o1|--storage-o2) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
 retry_namespace=
@@ -84,10 +84,7 @@ if [ -n "$prepare" ]; then
     retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
-selection=${retry_preflight:-$prepare}
-if "$storage" || "$runtime_o1"; then
-    selection=o1
-fi
+selection=${retry_preflight:-${prepare:-${storage:-$runtime_retry}}}
 worker=bog-linux-01
 worker_override=
 case "$selection" in
@@ -114,12 +111,12 @@ if [ -n "$worker_override" ]; then
     fi
 fi
 
-if "$storage"; then
+if [ -n "$storage" ]; then
     case "$namespace" in
         ''|*[!a-z0-9-]*|-*|*-) namespace= ;;
     esac
     [ -n "$namespace" ] && [ "${#namespace}" -le 63 ] || {
-        echo "Specify a valid Kubernetes namespace for the O1 workload claim" >&2
+        echo "Specify a valid Kubernetes namespace for the Bog 8.4 workload claim" >&2
         exit 2
     }
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -249,9 +246,9 @@ if ! "$manifest" && ! {
     printf '%s\n' "$claim" | jq -es 'length == 1 and .[0].status.phase == "Bound"' >/dev/null
 }; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
-    if [ "$selection" = o1 ]; then
-        echo "Render the local PV and claim for the qualified worker with $0 --storage-o1 $namespace" >&2
-    fi
+    case "$selection" in
+        o1|o2) echo "Render the local PV and claim for the qualified worker with $0 --storage-$selection $namespace" >&2 ;;
+    esac
     failed=1
 fi
 
@@ -665,14 +662,14 @@ if "$runtime"; then
         select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
     ') || exit 2
     runtime_node=
-    if "$runtime_o1"; then
+    if [ -n "$runtime_retry" ]; then
         # Node names can differ from the hostname label used in the template.
         runtime_node=$(printf '%s\n' "$nodes" | jq -er '
             [.items[] | select(.spec.unschedulable != true and
                 any(.status.conditions[]; .type == "Ready" and .status == "True")) | .metadata.name]
             | if length == 1 then .[0] | select(type == "string" and length > 0) else empty end
         ') || {
-            echo "Expected one Ready, schedulable node with hostname label $worker for the O1 retry" >&2
+            echo "Expected one Ready, schedulable node with hostname label $worker for the Bog 8.4 retry" >&2
             exit 2
         }
     fi

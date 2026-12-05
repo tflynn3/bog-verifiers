@@ -875,7 +875,7 @@ class JourneysTest(unittest.TestCase):
                 "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- expired-o2") cat "$WORKFLOW_RUN" ;;
-                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
@@ -983,10 +983,18 @@ class JourneysTest(unittest.TestCase):
         destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
         default_volume = json.dumps(destination_volume)
         expression = destination_volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"][0]["matchExpressions"][0]
+        storage = subprocess.run([checker, "--storage-o2", "benchmarks"], env=portable_env,
+                                 check=True, capture_output=True, text=True, timeout=5)
+        volume, claim = json.loads(storage.stdout)["items"]
+        self.assertEqual(volume["spec"]["local"]["path"], destination_volume["spec"]["local"]["path"])
+        self.assertEqual(volume["spec"]["claimRef"], claim["metadata"])
+        self.assertEqual(claim["metadata"], {"namespace": "benchmarks", "name": "bog-84-workload"})
+        self.assertEqual(claim["spec"]["volumeName"], volume["metadata"]["name"])
         expression["values"] = ["bench-worker"]
+        self.assertEqual(volume["spec"]["nodeAffinity"], destination_volume["spec"]["nodeAffinity"])
         destination_env = dict(portable_env, ADMITTED_JOB=str(admitted_file),
                                ADMITTED_POD=str(admitted_pod), POD_REQUEST=str(pod_request),
-                               WORKLOAD_PV=json.dumps(destination_volume))
+                               WORKLOAD_PV=json.dumps(volume))
         retry["metadata"].update(name="admitted-o2", uid="admitted-o2-uid")
         admitted_file.write_text(json.dumps(retry))
         pod_spec = retry["spec"]["template"]["spec"]
@@ -1087,11 +1095,13 @@ class JourneysTest(unittest.TestCase):
         # change what runs without changing the persisted Job template.
         running_file = source.parent / "running-pods.json"
         runtime_env = dict(destination_env, RUNNING_PODS=str(running_file))
-        runtime = [checker, "--standalone", "--runtime", "benchmarks", "admitted-o2"]
-        for change in ("none", "cpu", "density", "selection"):
+        runtime = [checker, "--runtime-o2", "benchmarks", "admitted-o2"]
+        for change in ("none", "cpu", "density", "selection", "wrong node", "unbound"):
             with self.subTest(running_pod=change):
                 effective_spec = json.loads(json.dumps(pod_spec))
                 [actual] = effective_spec["containers"]
+                if change != "unbound":
+                    effective_spec["nodeName"] = "wrong-node" if change == "wrong node" else "qualified-node"
                 if change == "cpu":
                     actual["resources"]["limits"]["cpu"] = "1"
                 elif change == "density":

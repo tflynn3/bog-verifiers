@@ -197,6 +197,10 @@ preparing, preflighting and checking the retry. Set the destination PV's
 hostname affinity to the same label and bind it to the retry namespace's
 `bog-84-workload` claim. On that worker, set `BOG84_O2_NODE` to its short
 hostname when running `provision_bog84_o4.sh` to prepare or check the O2 inputs.
+For a destination without an existing workload volume, render the matching
+PV and claim with `infrastructure/check_bog84_o4_job.sh --storage-o2 benchmarks`.
+Apply that manifest in the benchmark cluster after provisioning the worker's
+ext4 directories and fixtures.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \
@@ -222,11 +226,12 @@ four-CPU provisioning, and the required mounts. The standalone retry defaults
 the workspace to `/bog-workload` and writes matching `KSLIP_PARAM_*` and
 `SLIPWAY_PARAM_*` values for the workspace and selected O2 comparators so the
 factory adapter and direct verifier entrypoint resolve the same inputs.
-After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
-to check the running verifier. The checker first compares the live Pod's
-CPU resources, mounts, selected journeys and pinned inputs with its Job,
-then checks effective CPU quota and affinity, the scratch filesystem,
-comparator version, and fixture checksums inside the Pod.
+After submitting the O2 retry, use `--runtime-o2 NAMESPACE JOB` to check
+the running verifier and its placement on the qualified worker. The checker
+first compares the live Pod's CPU resources, mounts, selected journeys and
+pinned inputs with its Job, then checks effective CPU quota and affinity,
+the scratch filesystem, comparator version, and fixture checksums inside
+the Pod.
 
 ### Bog 8.4 O4 benchmark Jobs
 
