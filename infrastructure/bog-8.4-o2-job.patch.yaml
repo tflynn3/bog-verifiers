@@ -12,6 +12,7 @@ spec:
         - name: bog-84-workload
           persistentVolumeClaim:
             claimName: bog-84-workload
+            readOnly: false
       containers:
         - name: verify
           resources:
@@ -28,3 +29,5 @@ spec:
             - name: bog-84-workload
               mountPath: /bog-workload
               subPath: scratch
+              subPathExpr: null
+              readOnly: false

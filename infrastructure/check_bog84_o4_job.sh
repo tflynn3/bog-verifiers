@@ -19,7 +19,7 @@ if [ "${1:-}" = --runtime ]; then
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
-        --preflight-o1|--preflight-o2)
+        --preflight-o1|--preflight-o2|--preflight-o4)
             standalone=true
             retry_preflight=${1#--preflight-}
             set -- "$2" "$3"
@@ -32,7 +32,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
     exit 2
 fi
 
@@ -416,21 +416,21 @@ if "$manifest"; then
     exit 0
 fi
 if [ -n "$retry_preflight" ]; then
-    if [ "$retry_preflight" = o1 ]; then
+    if [ "$retry_preflight" = o1 ] || [ "$retry_preflight" = o4 ]; then
         # Job dry-run never exercises Pod admission. Check the effective
         # verifier mount and resources after Pod admission as well.
-        if ! admitted_pod=$(printf '%s\n' "$job_spec" | jq -e '
+        if ! admitted_pod=$(printf '%s\n' "$job_spec" | jq -e --arg retry "$retry_preflight" '
             . as $job | .spec.template |
             .apiVersion = "v1" | .kind = "Pod" |
             .metadata |= (del(.name, .uid, .resourceVersion, .creationTimestamp) +
-                {generateName: "bog84-o1-preflight-", namespace: $job.metadata.namespace,
+                {generateName: ("bog84-" + $retry + "-preflight-"), namespace: $job.metadata.namespace,
                  ownerReferences: [{apiVersion: "batch/v1", kind: "Job",
                      name: $job.metadata.name, uid: $job.metadata.uid, controller: true}]})
             ' | kube -n "$namespace" create --dry-run=server -f - -o json) ||
            ! effective_job=$(printf '%s\n' "$admitted_pod" | jq -e '
                select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
            ') || ! qualified_job "$effective_job"; then
-            echo "O1 retry Pod admission must preserve writable /bog-workload, UID/GID 65532 and four-CPU benchmark provisioning" >&2
+            echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, UID/GID 65532 and four-CPU benchmark provisioning" >&2
             exit 2
         fi
     fi

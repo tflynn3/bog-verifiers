@@ -186,7 +186,7 @@ Run the preflight against the destination cluster before submitting the retry.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
-infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
+infrastructure/check_bog84_o4_job.sh --preflight-o4 kagent retry.json
 ```
 
 If the source cluster has no qualified worker or claim, export the retry for
@@ -202,9 +202,11 @@ BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
 BOG84_RETRY_IMAGE="registry.example/bog-verifier@${VERIFIER_DIGEST}" \
   infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
 KUBECONFIG=/path/to/benchmark.kubeconfig \
-  infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks
+  infrastructure/check_bog84_o4_job.sh --preflight-o4 benchmarks retry.json
 ```
 
+The server-side dry runs check the admitted Job and Pod for the workload
+mount, four-CPU allocation and verifier identity before any workload starts.
 The [Job checker](infrastructure/check_bog84_o4_job.sh) also supports
 `--standalone --runtime NAMESPACE JOB` to verify the running pod's effective
 CPU quota, affinity, scratch filesystem, and tools.

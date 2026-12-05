@@ -403,6 +403,14 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
+                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
+                *" -n benchmarks create --dry-run=server -f - -o json")
+                    cat > "$POD_REQUEST"
+                    cat "$ADMITTED_POD"
+                    ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
@@ -461,9 +469,55 @@ class JourneysTest(unittest.TestCase):
             BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
             KSLIP_PARAM_ARTIFACT_DIR="/bog-workload", SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload",
         ))
-        portable_inputs.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
-                                for name, value in portable_inputs.items() if name.startswith("KSLIP_")})
-        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=portable_inputs)
+        retry_file = source.parent / "o4-retry.json"
+        admitted_job = source.parent / "admitted-job.json"
+        admitted_pod = source.parent / "admitted-pod.json"
+        pod_request = source.parent / "pod-request.json"
+        retry_file.write_text(portable.stdout)
+        retry["metadata"].update(name="o4-retry-test", uid="admitted-o4-uid")
+        admitted_job.write_text(json.dumps(retry))
+        destination_volume = self.bog84_local_volume()
+        destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        preflight = [checker, "--preflight-o4", "benchmarks", str(retry_file)]
+        destination_env = dict(portable_env, WORKLOAD_PV=json.dumps(destination_volume),
+                               RETRY_FILE=str(retry_file), ADMITTED_JOB=str(admitted_job),
+                               ADMITTED_POD=str(admitted_pod), POD_REQUEST=str(pod_request))
+        pod_spec = retry["spec"]["template"]["spec"]
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
+        checked = subprocess.run(preflight, env=destination_env, check=True,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("O4 retry admission", checked.stdout)
+        requested_pod = json.loads(pod_request.read_text())
+        self.assertEqual(requested_pod["spec"], pod_spec)
+        self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-o4-uid")
+        admitted = json.loads(admitted_pod.read_text())["spec"]["containers"][0]
+        env = {item["name"]: item["value"] for item in admitted["env"]}
+        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                    for name, value in env.items() if name.startswith("KSLIP_")})
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
+
+        for field, value in (("volumeMounts", []), ("resources", original_resources)):
+            with self.subTest(admission_removes=field):
+                rejected = dict(pod_spec, containers=[dict(container, **{field: value})])
+                admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": rejected}))
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("O4 retry Pod admission must preserve writable /bog-workload", blocked.stderr)
+
+        # A previous retry can carry stale mount flags from the original Job.
+        scratch = next(mount for mount in container["volumeMounts"] if mount["mountPath"] == "/bog-workload")
+        scratch.pop("subPath")
+        scratch.update(readOnly=True, subPathExpr="$(OLD_SCRATCH)")
+        pod_spec["volumes"][0]["persistentVolumeClaim"]["readOnly"] = True
+        admitted_job.write_text(json.dumps(retry))
+        repaired = subprocess.run([checker, "--prepare-o4", str(admitted_job)], check=True,
+                                  capture_output=True, text=True, timeout=5)
+        repaired_spec = json.loads(repaired.stdout)["spec"]["template"]["spec"]
+        [scratch] = [mount for mount in repaired_spec["containers"][0]["volumeMounts"]
+                     if mount["mountPath"] == "/bog-workload"]
+        self.assertEqual(scratch, {"name": "bog-84-workload", "mountPath": "/bog-workload",
+                                   "subPath": "scratch", "readOnly": False})
+        self.assertFalse(repaired_spec["volumes"][0]["persistentVolumeClaim"]["readOnly"])
 
         for bad_mirror in ("benchmarks.example/verifier:latest", "benchmarks.example/verifier@sha256:" + "b" * 64):
             with self.subTest(mirror=bad_mirror):
@@ -577,14 +631,14 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(result["resources"],
                          {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
         self.assertEqual(pod["volumes"], [
-            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload"}},
+            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload", "readOnly": False}},
         ])
         job_env = {item["name"]: item["value"] for item in result["env"]}
         self.assertEqual(job_env, dict(
             inputs, BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
         ))
         self.assertCountEqual(result["volumeMounts"], [
-            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
+            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
