@@ -174,6 +174,12 @@ the original commit, verifier image digest, and all selected journeys.
 Set `BOG84_RETRY_REPOSITORY` or `BOG84_RETRY_IMAGE` when the destination needs
 a reachable Git endpoint or a mirror of the original verifier digest. The
 pinned verifier image must support the destination worker's architecture.
+For a standalone O2 retry on a qualified worker with a different
+`kubernetes.io/hostname` label, export `BOG84_O2_NODE` with that label when
+preparing, preflighting and checking the retry. Set the destination PV's
+hostname affinity to the same label and bind it to the retry namespace's
+`bog-84-workload` claim. On that worker, set `BOG84_O2_NODE` to its short
+hostname when running `provision_bog84_o4.sh` to prepare or check the O2 inputs.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \

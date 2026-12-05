@@ -9,7 +9,11 @@ fail() {
 
 [ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o4|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
-[ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
+worker=${BOG84_O2_NODE:-bog-linux-01}
+if [ "$worker" != bog-linux-01 ] && [ "$1" = --check-o4 ]; then
+    fail "O4 requires bog-linux-01"
+fi
+[ "$(hostname -s)" = "$worker" ] || fail "expected $worker"
 root=/srv/bog-84-workload
 for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"

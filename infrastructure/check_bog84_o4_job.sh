@@ -76,6 +76,18 @@ if [ -n "$prepare" ]; then
 fi
 failed=0
 selection=${retry_preflight:-$prepare}
+worker=bog-linux-01
+if [ -n "${BOG84_O2_NODE:-}" ]; then
+    case "$BOG84_O2_NODE" in
+        *[!a-z0-9.-]*|[.-]*|*[.-]) worker= ;;
+        *) worker=$BOG84_O2_NODE ;;
+    esac
+    if ! "$standalone" || { [ -n "$selection" ] && [ "$selection" != o2 ]; } ||
+       [ -z "$worker" ] || [ "${#worker}" -gt 63 ]; then
+        echo "BOG84_O2_NODE must be a valid hostname label for a standalone O2 retry" >&2
+        exit 2
+    fi
+fi
 # The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
 journey_params='
     def params:
@@ -172,7 +184,7 @@ if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     exit 2
 fi
 if ! "$manifest" && ! {
-    nodes=$(kube get nodes -l kubernetes.io/hostname=bog-linux-01 -o json) &&
+    nodes=$(kube get nodes -l "kubernetes.io/hostname=$worker" -o json) &&
     printf '%s\n' "$nodes" | jq -es '
     def millicpu:
         if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
@@ -182,7 +194,7 @@ if ! "$manifest" && ! {
     )
 ' >/dev/null
 }; then
-    echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=bog-linux-01 with at least four allocatable CPUs" >&2
+    echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=$worker with at least four allocatable CPUs" >&2
     failed=1
 fi
 if ! "$manifest" && ! {
@@ -198,16 +210,16 @@ fi
 if ! "$manifest" && [ "$failed" -eq 0 ] && ! {
     volume=$(printf '%s\n' "$claim" | jq -er '.spec.volumeName | select(length > 0)') &&
     pv=$(kube get pv "$volume" -o json) &&
-    printf '%s\n' "$pv" | jq -e --arg ns "$namespace" '
+    printf '%s\n' "$pv" | jq -e --arg ns "$namespace" --arg worker "$worker" '
         .spec.local.path == "/srv/bog-84-workload" and
         .spec.claimRef.namespace == $ns and .spec.claimRef.name == "bog-84-workload" and
         any(.spec.nodeAffinity.required.nodeSelectorTerms[]?;
             any(.matchExpressions[]?;
                 .key == "kubernetes.io/hostname" and .operator == "In" and
-                (.values | index("bog-linux-01")) != null))
+                (.values | index($worker)) != null))
     ' >/dev/null
 }; then
-    echo "Claim $namespace/bog-84-workload must bind local storage at /srv/bog-84-workload on bog-linux-01" >&2
+    echo "Claim $namespace/bog-84-workload must bind local storage at /srv/bog-84-workload on $worker" >&2
     failed=1
 fi
 
@@ -303,7 +315,7 @@ if [ -n "$prepare" ]; then
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
     job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" \
-        --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" \
+        --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" --arg worker "$worker" \
         --arg retry_image "$retry_image" "$journey_params"'
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
@@ -324,6 +336,7 @@ if [ -n "$prepare" ]; then
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         # Let the scheduler place the retry on the destination workload node.
         del(.spec.template.spec.nodeName) |
+        .spec.template.spec.nodeSelector["kubernetes.io/hostname"] = $worker |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
@@ -425,7 +438,7 @@ else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
 qualified_job() {
-    printf '%s\n' "$1" | jq -e --arg prepare "$selection" "$journey_params"'
+    printf '%s\n' "$1" | jq -e --arg prepare "$selection" --arg worker "$worker" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify | params) as $env |
@@ -446,7 +459,8 @@ qualified_job() {
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
-    $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
+    $pod.nodeSelector["kubernetes.io/hostname"] == $worker and
+    ($worker == "bog-linux-01" or o2_retry($ids)) and
     (if $prepare != "" then ($pod.nodeName // "") == "" else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
@@ -494,7 +508,7 @@ if ! qualified_job "$job_spec"; then
     if "$manifest"; then
         location=$job
     fi
-    echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=$worker workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
     if [ "$selection" = o2 ] && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | select(pinned_inputs(.; params) | not)
     ' >/dev/null; then

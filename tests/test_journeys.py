@@ -886,7 +886,7 @@ class JourneysTest(unittest.TestCase):
         workflow_file.write_text(json.dumps(workflow))
         mirror = f"registry.example/bog-verifier@{digest}"
         repository = "https://git.example/bog.git"
-        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks",
+        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_O2_NODE="bench-worker",
                             BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror,
                             WORKFLOW_RUN=str(workflow_file))
         portable_command = [checker, "--prepare-o2-run", "kagent", "expired-o2", "o2"]
@@ -916,6 +916,9 @@ class JourneysTest(unittest.TestCase):
         preflight = [checker, "--preflight-o2", "benchmarks", str(retry_file)]
         destination_volume = self.bog84_local_volume()
         destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        default_volume = json.dumps(destination_volume)
+        expression = destination_volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"][0]["matchExpressions"][0]
+        expression["values"] = ["bench-worker"]
         destination_env = dict(portable_env, ADMITTED_JOB=str(admitted_file),
                                ADMITTED_POD=str(admitted_pod), POD_REQUEST=str(pod_request),
                                WORKLOAD_PV=json.dumps(destination_volume))
@@ -926,6 +929,11 @@ class JourneysTest(unittest.TestCase):
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O2 retry admission", checked.stdout)
+        self.assertEqual(pod_spec["nodeSelector"], {"kubernetes.io/hostname": "bench-worker"})
+        wrong_worker = subprocess.run(preflight, env=dict(destination_env, WORKLOAD_PV=default_volume),
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual(wrong_worker.returncode, 2, wrong_worker.stdout + wrong_worker.stderr)
+        self.assertIn("on bench-worker", wrong_worker.stderr)
         requested_pod = json.loads(pod_request.read_text())
         self.assertEqual(requested_pod["kind"], "Pod")
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-o2-uid")
@@ -933,6 +941,7 @@ class JourneysTest(unittest.TestCase):
         for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
                                        ("density", "O2/J3 requires the density bundle"),
                                        ("node binding", "lacks Bog 8.4 benchmark provisioning"),
+                                       ("node selector", "Expected node=bench-worker"),
                                        ("image", "O2 retry Job admission must preserve"),
                                        ("branch", "O2 retry Job admission must preserve"),
                                        ("journey selection", "O2 retry Job admission must preserve")):
@@ -948,6 +957,8 @@ class JourneysTest(unittest.TestCase):
                     ]
                 elif regression == "node binding":
                     admitted["spec"]["template"]["spec"]["nodeName"] = "source-cluster-worker"
+                elif regression == "node selector":
+                    admitted["spec"]["template"]["spec"]["nodeSelector"]["kubernetes.io/hostname"] = "bog-linux-01"
                 elif regression == "image":
                     verify_container["image"] = mirror[:-1] + "b"
                 elif regression == "branch":
