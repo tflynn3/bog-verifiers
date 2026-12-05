@@ -140,7 +140,8 @@ runner creates a private directory for each journey under the mounted path.
 A configured workspace must be writable. Local O1/J3 checks the filesystem
 before starting the frozen script. Managed Jobs require the mounted
 `/bog-workload`, an explicitly configured workspace, or a runner-provisioned
-`TMPDIR` on ext4 when the standard mount is absent. The runner accepts
+`TMPDIR` on ext4 when the workload mount is missing, unwritable, or on
+another filesystem. An explicit workdir must itself qualify. The runner accepts
 `KSLIP_PARAM_BOG84_WORKDIR` and `KSLIP_PARAM_BOG84_HOST` as aliases for the
 corresponding Slipway parameters.
 Native runs can also use ext4 scratch in the verifier's work or temporary

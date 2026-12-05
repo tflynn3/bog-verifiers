@@ -540,7 +540,7 @@ class JourneysTest(unittest.TestCase):
                         self.assertEqual(kwargs["env"]["SLIPWAY_PARAM_BOG84_WORKDIR"], kwargs["cwd"])
                     return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
 
-                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": "", "TMPDIR": tmpdir,
+                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(absent) if tmpdir else "", "TMPDIR": tmpdir,
                                              "SLIPWAY_RUN_UID": "",
                                              "KSLIP_RUN_UID": run_uid,
                                              "SLIPWAY_PARAM_BOG84_HOST": "",
@@ -570,18 +570,48 @@ class JourneysTest(unittest.TestCase):
         base = Path(self.tmp.name).resolve()
         work = base / "work"
         work.mkdir()
-        with patch.object(journeys, "BOG84_WORKLOAD_MOUNT", base / "absent"), \
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", base / "absent"), \
              patch.object(journeys.tempfile, "gettempdir", return_value=str(base)), \
              patch.object(journeys.subprocess, "check_output", side_effect=["overlay", "ext4"]) as probe:
-            self.assertEqual(journeys.bog84_intake_root(None, work), base)
+            with journeys.bog84_intake_workspace(work) as scratch:
+                self.assertEqual(Path(scratch).parent, base)
+            self.assertFalse(Path(scratch).exists())
         self.assertEqual([call.args[0][-1] for call in probe.call_args_list], [str(work), str(base)])
+
+    def test_bog84_o1_intake_tries_managed_scratch_after_unwritable_mount(self):
+        mount = Path(self.tmp.name).resolve() / "mount"
+        mount.mkdir()
+        create = tempfile.TemporaryDirectory
+
+        def create_scratch(*, prefix, dir):
+            if dir == mount:
+                raise PermissionError("mount is read-only")
+            return create(prefix=prefix, dir=dir)
+
+        env = {"SLIPWAY_RUN_UID": "benchmark-job", "BOG84_O4_WORKLOAD": str(mount), "TMPDIR": str(mount.parent)}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(journeys.tempfile, "TemporaryDirectory", side_effect=create_scratch), \
+             patch.object(journeys.subprocess, "check_output", return_value="ext4"):
+            with journeys.bog84_intake_workspace() as scratch:
+                self.assertEqual(Path(scratch).parent, mount.parent)
+            with patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_WORKDIR": str(mount)}):
+                with self.assertRaisesRegex(ValueError, "mount is read-only"):
+                    journeys.bog84_intake_workspace()
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_cpu_and_workspace_smoke(self):
         self.check_bog84_workload_setup((("native", 0),), native=True)
 
-    def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None):
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_native_intake_with_managed_tmpdir(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True, selected_ids=[journeys.BOG84_INTAKE],
+                                       managed_tmpdir=True)
+
+    def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
+                                   managed_tmpdir=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -596,7 +626,7 @@ class JourneysTest(unittest.TestCase):
             limit, affinity_count, script, *args = sys.argv[1:]
             work = Path(args[args.index("--workdir") + 1])
             journey = args[args.index("--journey") + 1]
-            assert work.parent == Path(os.environ["BOG84_O4_WORKLOAD"])
+            assert work.parent == Path(os.environ["EXPECTED_SCRATCH_ROOT"])
             assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
             sys.path.insert(0, str(Path(script).parent))
             import bench
@@ -676,7 +706,10 @@ class JourneysTest(unittest.TestCase):
             **(job_env or {}),
             # A private test directory stands in for the external volume mount.
             "BOG84_O4_WORKLOAD": str(workload),
+            "EXPECTED_SCRATCH_ROOT": str(workload),
         }
+        if managed_tmpdir:
+            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR=str(workload))
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):

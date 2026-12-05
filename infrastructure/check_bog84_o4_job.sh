@@ -264,7 +264,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 
 # kubectl exec bypasses the factory entrypoint and sees the original variables.
 if "KSLIP_PARAM_MODE" in os.environ:
@@ -275,8 +274,8 @@ if "KSLIP_PARAM_MODE" in os.environ:
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
 from bench import FIXTURES, bundled, cpus, tool
-from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_O4_WORKLOAD_ENV, BOG84_RAW_SEARCH, BOG84_WORKDIR_PARAM,
-                      bog84_density_bundle, bog84_intake_root)
+from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_RAW_SEARCH,
+                      bog84_density_bundle, bog84_intake_workspace)
 
 if os.getuid() != 65532:
     raise RuntimeError("expected verifier UID 65532")
@@ -296,11 +295,8 @@ if BOG84_DENSITY in ids:
         errors.append(f"O2/J3 density bundle: {exc}")
 if errors:
     sys.exit("\n".join(errors))
-configured = (os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
-              or os.environ[BOG84_O4_WORKLOAD_ENV])
-work = bog84_intake_root(configured, None, managed=True)
-with tempfile.TemporaryDirectory(prefix="bog-journey-", dir=work):
-    print(f"Verifier UID 65532 can create a private workspace on ext4 at {work}")
+with bog84_intake_workspace() as work:
+    print(f"Verifier UID 65532 can create a private workspace on ext4 at {os.path.dirname(work)}")
 if BOG84_INTAKE in ids:
     bundled("bog-v8.3.0")
     tool("sqlite3")

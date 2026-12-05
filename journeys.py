@@ -134,11 +134,12 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_intake_root(configured, work, *, managed=False):
-    """Select local intake scratch before launching the frozen ext4 benchmark."""
-    root = Path(configured) if configured else BOG84_WORKLOAD_MOUNT
-    roots = [root]
-    if not configured and not root.exists():
+def bog84_intake_workspace(work=None):
+    """Create private scratch on qualified ext4 for the frozen local intake benchmark."""
+    configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+    roots = [Path(configured or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT)]
+    if not configured:
+        managed = os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
         if managed:
             # Some runners supply qualified scratch as TMPDIR instead of the PVC path.
             if scratch := os.environ.get("TMPDIR"):
@@ -149,17 +150,20 @@ def bog84_intake_root(configured, work, *, managed=False):
             roots.append(Path(tempfile.gettempdir()))
     checked = []
     for path in dict.fromkeys(roots):
-        if not path.is_dir():
-            checked.append(f"{path} is missing or is not a directory")
-            continue
-        candidate = path.resolve(strict=True)
-        filesystem = subprocess.check_output(
-            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(candidate)], text=True, timeout=3,
-        ).strip()
-        if filesystem == "ext4":
-            return candidate
-        checked.append(f"{candidate} is {filesystem}")
-    raise ValueError("bog-linux-01 requires ext4 workspace: " + ", ".join(checked))
+        try:
+            if not path.is_dir():
+                checked.append(f"{path} is missing or is not a directory")
+                continue
+            candidate = path.resolve(strict=True)
+            filesystem = subprocess.check_output(
+                ["findmnt", "-n", "-o", "FSTYPE", "--target", str(candidate)], text=True, timeout=3,
+            ).strip()
+            if filesystem == "ext4":
+                return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=candidate)
+            checked.append(f"{candidate} is {filesystem}")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            checked.append(f"{path}: {exc}")
+    raise ValueError("bog-linux-01 requires writable ext4 workspace: " + ", ".join(checked))
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
@@ -178,10 +182,11 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     extra = {"host": host} if observed else {}
     try:
         if bog84_local_intake:
-            managed = bool(os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID"))
-            bog84_root = bog84_intake_root(bog84_root, work, managed=managed)
-        workspace = (bog83_ext4_workspace(work) if local_ext4 else
-                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root))
+            workspace = bog84_intake_workspace(work)
+        elif local_ext4:
+            workspace = bog83_ext4_workspace(work)
+        else:
+            workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         detail = ""
         if local_ext4:
@@ -218,7 +223,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         env = None
         if local_ext4 or (observed and configured):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
-        if bog84_root:
+        if bog84_root or bog84_local_intake:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
