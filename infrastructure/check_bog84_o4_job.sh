@@ -77,14 +77,27 @@ fi
 failed=0
 selection=${retry_preflight:-$prepare}
 worker=bog-linux-01
-if [ -n "${BOG84_O2_NODE:-}" ]; then
-    case "$BOG84_O2_NODE" in
+worker_override=
+case "$selection" in
+    o1) worker_override=${BOG84_O1_NODE:-} ;;
+    o2) worker_override=${BOG84_O2_NODE:-} ;;
+    '') worker_override=${BOG84_O2_NODE:-} ;;
+esac
+if [ -n "${BOG84_O1_NODE:-}" ] && [ "$selection" != o1 ]; then
+    echo "BOG84_O1_NODE is only supported for O1 retry preparation and preflight" >&2
+    exit 2
+fi
+if [ -n "${BOG84_O2_NODE:-}" ] && [ -n "$selection" ] && [ "$selection" != o2 ]; then
+    echo "BOG84_O2_NODE is only supported for O2 retries" >&2
+    exit 2
+fi
+if [ -n "$worker_override" ]; then
+    case "$worker_override" in
         *[!a-z0-9.-]*|[.-]*|*[.-]) worker= ;;
-        *) worker=$BOG84_O2_NODE ;;
+        *) worker=$worker_override ;;
     esac
-    if ! "$standalone" || { [ -n "$selection" ] && [ "$selection" != o2 ]; } ||
-       [ -z "$worker" ] || [ "${#worker}" -gt 63 ]; then
-        echo "BOG84_O2_NODE must be a valid hostname label for a standalone O2 retry" >&2
+    if ! "$standalone" || [ -z "$worker" ] || [ "${#worker}" -gt 63 ]; then
+        echo "The worker override must be a valid Kubernetes hostname label for a standalone retry" >&2
         exit 2
     fi
 fi
@@ -450,6 +463,7 @@ qualified_job() {
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
         local_intake($ids; $host) and $workdir != "" and $env.TMPDIR == "/bog-workload" and
+        pinned_inputs($verify; $env) and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
         o2_retry($ids) and $workdir != "" and pinned_inputs($verify; $env)
@@ -460,7 +474,7 @@ qualified_job() {
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == $worker and
-    ($worker == "bog-linux-01" or o2_retry($ids)) and
+    ($worker == "bog-linux-01" or $prepare == "o1" or o2_retry($ids)) and
     (if $prepare != "" then ($pod.nodeName // "") == "" else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
@@ -509,10 +523,10 @@ if ! qualified_job "$job_spec"; then
         location=$job
     fi
     echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=$worker workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
-    if [ "$selection" = o2 ] && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+    if { [ "$selection" = o1 ] || [ "$selection" = o2 ]; } && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | select(pinned_inputs(.; params) | not)
     ' >/dev/null; then
-        echo "O2 retry requires a digest-pinned verifier image and a full Bog commit SHA." >&2
+        echo "O${selection#o} retry requires a digest-pinned verifier image and a full Bog commit SHA." >&2
     fi
     if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))

@@ -139,6 +139,10 @@ verifier Pod to check that admission preserves the scratch mount, temporary
 directory, and four-CPU configuration. On the worker, run
 `sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that
 UID 65532 can create private scratch on ext4 before submitting the prepared Job.
+If the qualified `bog-linux-01` host is registered under another Kubernetes
+hostname label, set `BOG84_O1_NODE` to that label for both preparation and
+preflight. Set the local PV's node affinity to the same label. This changes
+Kubernetes placement while keeping O1/J3's `bog-linux-01` benchmark profile.
 
 ### Bog 8.4 O2 benchmark Jobs
 

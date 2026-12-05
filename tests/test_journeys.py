@@ -307,15 +307,24 @@ class JourneysTest(unittest.TestCase):
         del failed_job["spec"]["template"]["spec"]["initContainers"]
         manifest.write_text(json.dumps(failed_job))
         mirror = f"registry.example/bog-verifier@{digest}"
+        worker = "bog-native-worker"
         target_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository,
-                          BOG84_RETRY_IMAGE=mirror)
+                          BOG84_RETRY_IMAGE=mirror, BOG84_O1_NODE=worker)
         portable_command = [str(check), "--prepare-o1", "kagent", "local-intake"]
         portable = subprocess.run(portable_command, env=target_env,
                                   check=True, capture_output=True, text=True, timeout=5)
+        unpinned_job = json.loads(manifest.read_text())
+        unpinned_job["spec"]["template"]["spec"]["containers"][0]["image"] = "bog-verifier:latest"
+        unpinned_manifest = base / "unpinned.json"
+        unpinned_manifest.write_text(json.dumps(unpinned_job))
+        unpinned = subprocess.run([str(check), "--prepare-o1", str(unpinned_manifest)], env=kube_env,
+                                  capture_output=True, text=True, timeout=5)
+        self.assertEqual((unpinned.returncode, unpinned.stdout), (2, ""))
+        self.assertIn("O1 retry requires a digest-pinned verifier image", unpinned.stderr)
         target = json.loads(portable.stdout)
         self.assertEqual(target["metadata"]["namespace"], "benchmarks")
         target_pod = target["spec"]["template"]["spec"]
-        self.assertEqual(target_pod["nodeSelector"], pod["nodeSelector"])
+        self.assertEqual(target_pod["nodeSelector"], {"kubernetes.io/hostname": worker})
         self.assertEqual(target_pod["volumes"], pod["volumes"])
         [target_container] = target_pod["containers"]
         self.assertEqual(target_container["image"], mirror)
@@ -343,6 +352,13 @@ class JourneysTest(unittest.TestCase):
         target["metadata"].update(name="bog84-o1-retry-test", uid="admitted-job-uid")
         admitted_file.write_text(json.dumps(target))
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": target_pod}))
+        wrong_worker = subprocess.run(preflight, env=destination_env,
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual(wrong_worker.returncode, 2, wrong_worker.stdout)
+        self.assertIn(f"must bind local storage at /srv/bog-84-workload on {worker}", wrong_worker.stderr)
+        affinity = destination_volume["spec"]["nodeAffinity"]["required"]
+        affinity["nodeSelectorTerms"][0]["matchExpressions"][0]["values"] = [worker]
+        destination_env["WORKLOAD_PV"] = json.dumps(destination_volume)
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O1 retry admission", checked.stdout)
