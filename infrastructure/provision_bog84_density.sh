@@ -1,12 +1,37 @@
 #!/bin/sh
 # Build the frozen bundle offline on the filesystem that backs the workload claim.
 set -eu
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+check_bundle() {
+    PYTHONPATH="$repo" python3 -B - "$1" <<'PY'
+import os
+import subprocess
+import sys
+
+from journeys import BOG84_DENSITY_PARAM, bog84_density_bundle
+
+try:
+    if os.geteuid() == 0:
+        os.setgroups([])
+        os.setgid(65532)
+        os.setuid(65532)
+    root = bog84_density_bundle(dict(os.environ, **{BOG84_DENSITY_PARAM: sys.argv[1]}))
+    subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=root, check=True)
+except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    sys.exit(f"O2/J3 density bundle: {exc}")
+PY
+}
+
+if [ "$#" -eq 2 ] && [ "$1" = --check ]; then
+    check_bundle "$2/density" || exit 2
+    exit 0
+fi
 if [ "$#" -ne 3 ]; then
-    echo "usage: $0 ARCHIVE_DIRECTORY CLP_CORE_EXECUTABLE WORKLOAD_DIRECTORY" >&2
+    echo "usage: $0 ARCHIVE_DIRECTORY CLP_CORE_EXECUTABLE WORKLOAD_DIRECTORY | $0 --check WORKLOAD_DIRECTORY" >&2
     exit 2
 fi
 
-repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 workload=$3
 destination="$workload/density"
 check_destination() {
@@ -27,7 +52,9 @@ trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$stage"' EXIT
 trap 'exit 2' HUP INT TERM
 archives=$(PYTHONPATH="$repo" python3 -B -m infrastructure.prepare_bog84_density "$1" "$stage/archives")
 python3 -B "$repo/journeys/8.4/density_fixture.py" "$archives" "$stage/density" "$2"
-(cd "$stage/density" && sha256sum -c SHA256SUMS)
+# Let the verifier UID traverse the completed stage before it is published.
+chmod 0711 "$stage"
+check_bundle "$stage/density" || exit 2
 # A single rename replaces an empty directory and fails if another provisioner
 # published a complete bundle in the meantime.
 python3 - "$stage/density" "$destination" <<'PY'

@@ -990,9 +990,12 @@ class JourneysTest(unittest.TestCase):
         ))
         if provision:
             # Use the real publisher and checksum command with a tiny builder output.
+            base.chmod(0o711)  # Allow UID 65532 to traverse the test workspace when run as root.
             infra = base / "infrastructure"
             infra.mkdir()
             publisher = shutil.copy2(ROOT / "infrastructure/provision_bog84_density.sh", infra)
+            shutil.copy2(ROOT / "journeys.py", base)
+            shutil.copy2(ROOT / "infrastructure/bog83_j1.py", infra)
             (infra / "prepare_bog84_density.py").write_text("import sys\nprint(sys.argv[1])\n")
             builder = base / "journeys/8.4/density_fixture.py"
             builder.parent.mkdir()
@@ -1000,8 +1003,20 @@ class JourneysTest(unittest.TestCase):
             mounted = base / bundle_subpath
             mounted.mkdir()  # Kubernetes already created the missing subPath.
             command = ["sh", str(publisher), str(bundle), "unused-clp", str(base)]
+            check = ["sh", str(publisher), "--check", str(base)]
+            missing = subprocess.run(check, cwd=base, capture_output=True, text=True, timeout=5)
+            self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+            self.assertIn("missing or unreadable file", missing.stderr)
             published = subprocess.run(command, cwd=base, capture_output=True, text=True, timeout=5)
             self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+            checked = subprocess.run(check, cwd=base, capture_output=True, text=True, timeout=5)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            if os.geteuid() == 0:
+                mounted.chmod(0o700)
+                denied = subprocess.run(check, cwd=base, capture_output=True, text=True, timeout=5)
+                mounted.chmod(0o755)
+                self.assertEqual(denied.returncode, 2, denied.stdout + denied.stderr)
+                self.assertIn("missing or unreadable file", denied.stderr)
             retry = subprocess.run(command, cwd=base, capture_output=True, text=True, timeout=5)
             self.assertEqual(retry.returncode, 2, retry.stdout + retry.stderr)
             self.assertIn("already occupied", retry.stderr)
@@ -1062,6 +1077,10 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(result["status"], "infra_error", result)
         self.assertIn("CalledProcessError", result["diagnostic"])
         self.assertIn("sha256sum", result["diagnostic"])
+        if provision:
+            corrupt = subprocess.run(check, cwd=base, capture_output=True, text=True, timeout=5)
+            self.assertEqual(corrupt.returncode, 2, corrupt.stdout + corrupt.stderr)
+            self.assertIn("density.ndjson: FAILED", corrupt.stdout)
 
         with patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_DENSITY": str(bundle)}):
             prefix3.unlink()

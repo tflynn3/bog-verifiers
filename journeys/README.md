@@ -291,9 +291,12 @@ the completed directory.
 
 ```sh
 sh infrastructure/provision_bog84_density.sh "$archives" "$clp_core" /srv/bog-84-workload
+sudo sh infrastructure/provision_bog84_density.sh --check /srv/bog-84-workload
 ```
 
-Ensure UID 65532 can traverse the directories and read the bundle.
+Run the check on the worker before submitting the Job. When run as root it
+verifies traversal and checksums as UID and GID 65532, the same IDs used by
+the Job. The provisioner runs the same checks before publishing.
 The patched controller mounts this subdirectory read-only at
 `/fixtures/density`. An explicit `bog84_density` Job parameter selects a
 bundle already mounted at that path inside the verifier. For native runs,
