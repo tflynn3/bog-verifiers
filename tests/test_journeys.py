@@ -242,6 +242,36 @@ class JourneysTest(unittest.TestCase):
                                          capture_output=True, text=True, timeout=5)
         self.assertEqual(missing_density.returncode, 2, missing_density.stdout + missing_density.stderr)
 
+        for journey_id, parameter, path, expected_mounts in (
+            (journeys.BOG84_RAW_SEARCH, "BOG84_CLICKHOUSE", "/custom/clickhouse", {"/bog-workload", "/custom"}),
+            (journeys.BOG84_DENSITY, "BOG84_DENSITY", "/custom/density", {"/bog-workload", "/custom"}),
+            (journeys.BOG84_DENSITY, "BOG84_DENSITY", "/fixtures/density", {"/bog-workload", "/fixtures/density"}),
+        ):
+            with self.subTest(journey=journey_id, path=path):
+                env = dict(inputs, KSLIP_PARAM_JOURNEYS=journey_id, **{f"KSLIP_PARAM_{parameter}": path})
+                container["env"] = [{"name": name, "value": value} for name, value in env.items()]
+                source_pod = manifest["spec"]["template"]["spec"]
+                if "/custom" in expected_mounts:
+                    source_pod["volumes"] = [{"name": "custom", "persistentVolumeClaim": {"claimName": "custom"}}]
+                    container["volumeMounts"] = [{"name": "custom", "mountPath": "/custom", "readOnly": True}]
+                else:
+                    source_pod.pop("volumes", None)
+                    container.pop("volumeMounts", None)
+                source.write_text(json.dumps(manifest))
+                prepared = subprocess.run([checker, "--prepare-o2", str(source)],
+                                          check=True, capture_output=True, text=True, timeout=5)
+                [retry] = json.loads(prepared.stdout)["spec"]["template"]["spec"]["containers"]
+                self.assertEqual({item["name"]: item["value"] for item in retry["env"]},
+                                 dict(env, BOG84_O4_WORKLOAD="/bog-workload"))
+                self.assertEqual({mount["mountPath"] for mount in retry["volumeMounts"]}, expected_mounts)
+                if journey_id == journeys.BOG84_DENSITY and path == "/custom/density":
+                    container.pop("volumeMounts")
+                    source.write_text(json.dumps(manifest))
+                    unmounted = subprocess.run([checker, "--prepare-o2", str(source)],
+                                               capture_output=True, text=True, timeout=5)
+                    self.assertEqual(unmounted.returncode, 2, unmounted.stdout + unmounted.stderr)
+                    self.assertEqual(unmounted.stdout, "")
+
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o4_standalone_patch_provisions_the_requested_journeys(self):
         ids = sorted(journeys.BOG84_O4_JOURNEYS)

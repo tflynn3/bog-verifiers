@@ -62,12 +62,12 @@
 +	})
 +	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
-+	if density && params["bog84_density"] == "" {
++	if path := params["bog84_density"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
 +	}
-+	if clickhouse && params["bog84_clickhouse"] == "" {
++	if path := params["bog84_clickhouse"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -111,8 +111,8 @@
 +		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", "", 4000, 1},
 +		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", "", "", 4000, 2},
 +		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", "", 4000, 2},
-+		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "", "", "", 4000, 2},
-+		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "", "", 4000, 2},
++		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "/bog-tools/clickhouse", "", "", 4000, 2},
++		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", "", 4000, 2},
 +		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J1, bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", "", 4000, 3},
 +		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", "", 4000, 1},
 +		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", "", "", 4000, 1},
@@ -152,13 +152,13 @@
 +			}
 +			wantTool := tc.tool
 +			ids := strings.Split(strings.ReplaceAll(tc.ids, " ", ""), ",")
-+			if slices.Contains(ids, "bog/8.4/O2/J3") && tc.density == "" {
++			if slices.Contains(ids, "bog/8.4/O2/J3") && (tc.density == "" || tc.density == "/fixtures/density") {
 +				mount := container.VolumeMounts[1]
 +				if mount.SubPath != "density" || mount.MountPath != "/fixtures/density" || !mount.ReadOnly {
 +					t.Fatalf("incorrect density mount: %+v", mount)
 +				}
 +			}
-+			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && tc.tool == "" {
++			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && (tc.tool == "" || tc.tool == "/bog-tools/clickhouse") {
 +				tool := container.VolumeMounts[len(container.VolumeMounts)-1]
 +				if tool.SubPath != "tools" || tool.MountPath != "/bog-tools" || !tool.ReadOnly {
 +					t.Fatalf("incorrect comparator mount: %+v", tool)

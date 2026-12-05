@@ -29,6 +29,16 @@ case "$1" in
     --preflight) namespace=$2; job= ;;
 esac
 failed=0
+# Use the same precedence and list parsing as the verifier launch path.
+journey_params='
+    def params:
+        (.env // []) | map({key: .name, value: .value}) | from_entries;
+    def param($env; $name):
+        [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
+        | map(select(. != null and . != "")) | first // "";
+    def journeys($env):
+        param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
+'
 kube() {
     kubectl --request-timeout=5s "$@"
 }
@@ -95,33 +105,50 @@ if [ -n "$prepare" ]; then
     # Keep the pinned image, verifier parameters and source-fetch configuration.
     patched=$(kubectl patch --local --type=strategic -f "$job" \
         --patch-file "$infra/$patch" -o json) || exit 2
-    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" '
+    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" "$journey_params"'
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
                 .["controller-uid"], .["job-name"]);
+        def mount($path; $subpath):
+            .volumeMounts |= (map(select(.mountPath != $path)) +
+                [{name: "bog-84-workload", mountPath: $path, subPath: $subpath, readOnly: true}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         .metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.spec.initContainers[]?.resources |=
-            (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory)
+            (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory) |
+        if $prepare == "o2" then
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
+                (params as $env | journeys($env) as $ids |
+                 param($env; "BOG84_CLICKHOUSE") as $tool |
+                 param($env; "BOG84_DENSITY") as $density |
+                 if ($ids | index("bog/8.4/O2/J2")) and ($tool == "" or $tool == "/bog-tools/clickhouse") then
+                     mount("/bog-tools"; "tools") |
+                     if $tool == "" then
+                         .env |= (map(select(.name != "SLIPWAY_PARAM_BOG84_CLICKHOUSE")) +
+                             [{name: "SLIPWAY_PARAM_BOG84_CLICKHOUSE", value: "/bog-tools/clickhouse"}])
+                     else . end
+                 else . end |
+                 if ($ids | index("bog/8.4/O2/J3")) and ($density == "" or $density == "/fixtures/density") then
+                     mount("/fixtures/density"; "density")
+                 else . end)
+        else . end
     ') || exit 2
 elif "$manifest"; then
     job_spec=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
-if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" '
-    def param($env; $name):
-        [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
-        | map(select(. != null and . != "")) | first // "";
+if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
-    (($verify.env // []) | map({key: .name, value: .value}) | from_entries) as $env |
-    (param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
+    ($verify | params) as $env |
+    journeys($env) as $ids |
     param($env; "BOG84_HOST") as $host |
     param($env; "BOG84_CLICKHOUSE") as $clickhouse |
+    param($env; "BOG84_DENSITY") as $density |
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
         ($ids | index("bog/8.4/O1/J3")) != null and
@@ -146,9 +173,14 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" '
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
-    (if ($ids | index("bog/8.4/O2/J3")) and param($env; "BOG84_DENSITY") == "" then
-        any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
-            .mountPath == "/fixtures/density" and .readOnly == true)
+    (if ($ids | index("bog/8.4/O2/J3")) then
+        if $density == "" or $density == "/fixtures/density" then
+            any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
+                .mountPath == "/fixtures/density" and .readOnly == true)
+        else
+            any($verify.volumeMounts[]?; .mountPath as $mount |
+                $density == $mount or ($density | startswith($mount + "/")))
+        end
      else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
@@ -235,6 +267,7 @@ if ids & {BOG84_INTAKE, "bog/8.4/O4/J1"}:
             if not fixture.is_file() or not os.access(fixture, os.R_OK):
                 raise RuntimeError(f"missing or unreadable {journey} fixture: {fixture}")
 if BOG84_DENSITY in ids:
+    tool("victoria-logs-1.55.0")
     root = bog84_density_bundle(os.environ)
     print(f"O2/J3 density bundle is readable at {root}")
 if BOG84_RAW_SEARCH in ids:

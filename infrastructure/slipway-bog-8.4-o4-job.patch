@@ -61,12 +61,12 @@
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
 +	// Preserve the scratch location for tools that use TMPDIR.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "TMPDIR", Value: "/bog-workload"})
-+	if density && step.Params["bog84_density"] == "" {
++	if path := step.Params["bog84_density"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
 +	}
-+	if clickhouse && step.Params["bog84_clickhouse"] == "" {
++	if path := step.Params["bog84_clickhouse"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -106,7 +106,7 @@
 +		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", "", true, true, false},
 +		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", true, true, false},
 +		{"O2 raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "", "", true, true, false},
-+		{"O2 density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "", true, false, true},
++		{"O2 density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", true, false, true},
 +		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", true, true, true},
 +		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", true, false, false},
 +		{"other journey", "bog-blackbox", "journeys", "bog/8.3/O4/J1", "", "", false, false, false},

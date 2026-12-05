@@ -1,4 +1,4 @@
-# Apply before creation to a standalone Job running frozen O2/J2 or O2/J3.
+# Base patch for check_bog84_o4_job.sh --prepare-o2, which adds journey-specific mounts.
 spec:
   template:
     spec:
@@ -24,17 +24,7 @@ spec:
           env:
             - name: BOG84_O4_WORKLOAD
               value: /bog-workload
-            - name: SLIPWAY_PARAM_BOG84_CLICKHOUSE
-              value: /bog-tools/clickhouse
           volumeMounts:
             - name: bog-84-workload
               mountPath: /bog-workload
               subPath: scratch
-            - name: bog-84-workload
-              mountPath: /bog-tools
-              subPath: tools
-              readOnly: true
-            - name: bog-84-workload
-              mountPath: /fixtures/density
-              subPath: density
-              readOnly: true

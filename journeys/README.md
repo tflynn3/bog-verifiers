@@ -203,9 +203,12 @@ For a standalone retry of an O2 Job, save the failed Job and prepare a fresh
 manifest. The checker applies [the O2 resource and volume patch](../infrastructure/bog-8.4-o2-job.patch.yaml),
 discards the old Job identity and selector, and matches source-fetch init
 requests to their limits for Guaranteed QoS. It validates the result locally
-and writes the manifest to stdout. The retry uses the same verifier image,
-candidate and journey list, and uses ClickHouse from the workload claim.
-Provision both `tools` and `density` on the claim before submitting it.
+and writes the manifest to stdout. The retry preserves the verifier image,
+candidate, journey list, and explicit ClickHouse and density parameters.
+It mounts `tools` from the claim for O2/J2 when using the default ClickHouse
+path and `density` for O2/J3 when using `/fixtures/density`. Provision the
+directories required by the selected journeys before submission. When O2/J3
+uses an alternate bundle path, that path must be inside a verifier volume mount.
 
 ```sh
 kubectl -n kagent get job "$failed_o2_job" -o json > failed-o2.json
