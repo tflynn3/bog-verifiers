@@ -213,6 +213,9 @@ discards the old Job identity and selector, and matches source-fetch init
 requests to their limits for Guaranteed QoS. It validates the result locally
 and writes the manifest to stdout. The retry preserves the verifier image,
 candidate, journey list, and explicit ClickHouse and density parameters.
+The retry mirrors kslip inputs into the Slipway environment used by
+`verify.sh`. The admission check compares both sets of launch inputs so an
+injected alias cannot change the candidate or selected journeys.
 It mounts `tools` from the claim for O2/J2 when using the default ClickHouse
 path and `density` for O2/J3 when using `/fixtures/density`. Provision the
 directories required by the selected journeys before submission. When O2/J3

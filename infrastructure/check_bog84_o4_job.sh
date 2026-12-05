@@ -94,7 +94,7 @@ journey_params='
         ("KSLIP_PARAM_" + $name) as $kslip |
         ("SLIPWAY_PARAM_" + $name) as $slipway |
         ($env | has($kslip) and has($slipway) | not) or $env[$kslip] == $env[$slipway];
-    def matching_o4_aliases($env):
+    def matching_verifier_aliases($env):
         all($env | keys[] | select(startswith("KSLIP_"));
             sub("^KSLIP_"; "SLIPWAY_") as $alias |
             ($env | has($alias) | not) or $env[.] == $env[$alias]);
@@ -142,7 +142,10 @@ same_retry_inputs() {
             } +
             (if $retry == "o2" or o2_retry(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY"),
-                workdir: param($env; "BOG84_WORKDIR")
+                workdir: param($env; "BOG84_WORKDIR"),
+                directInputs: ($env | with_entries(select(.key | test(
+                    "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT))$"
+                ))))
             } elif o4_selected(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
                 host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR
@@ -376,7 +379,7 @@ if [ -n "$prepare" ]; then
                      set_param_aliases("BOG84_DENSITY"; param($env; "BOG84_DENSITY"))
                  else . end)
         else . end |
-        if $prepare == "o4" then
+        if $prepare == "o2" or $prepare == "o4" then
             # Reproduce the aliases from the factory entrypoint in a standalone Job.
             # The pinned image may run verify.sh directly on the destination.
             (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
@@ -385,7 +388,9 @@ if [ -n "$prepare" ]; then
                          .name |= sub("^KSLIP_"; "SLIPWAY_")) as $aliases |
                      map(select(.name as $name | all($aliases[]; .name != $name))) + $aliases
                  else . end |
-                 map(select(.name != "TMPDIR")) + [{name: "TMPDIR", value: "/bog-workload"}])
+                 if $prepare == "o4" then
+                     map(select(.name != "TMPDIR")) + [{name: "TMPDIR", value: "/bog-workload"}]
+                 else . end)
         else . end
     ') || exit 2
 elif "$manifest"; then
@@ -442,10 +447,11 @@ qualified_job() {
             | test("^[0-9a-f]{40}$")) and
         param($env; "ARTIFACT_DIR") == "/bog-workload" and
         $env.TMPDIR == "/bog-workload" and
-        (if $prepare == "o4" then matching_o4_aliases($env) else true end)
+        (if $prepare == "o4" then matching_verifier_aliases($env) else true end)
      else true end) and
     (if workload_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if o2_retry($ids) then matching_aliases($env; "BOG84_WORKDIR") else true end) and
+    (if $prepare == "o2" then matching_verifier_aliases($env) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then
         matching_aliases($env; "BOG84_DENSITY") and density_mounted($pod; $verify; $density)
      else true end) and

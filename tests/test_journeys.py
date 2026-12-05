@@ -716,7 +716,10 @@ class JourneysTest(unittest.TestCase):
         digest = "sha256:" + "a" * 64
         container = {"name": "verify", "image": f"docker.io/library/bog-verifier@{digest}",
                      "imagePullPolicy": "Never",
-                     "env": [{"name": name, "value": value} for name, value in inputs.items()],
+                     "env": [{"name": name, "value": value} for name, value in inputs.items()] + [
+                         {"name": "SLIPWAY_PARAM_JOURNEYS", "value": journeys.BOG84_RAW_SEARCH},
+                         {"name": "SLIPWAY_PARAM_COMMIT", "value": "0" * 40},
+                     ],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
         labels = {"batch.kubernetes.io/controller-uid": "old-uid", "keep": "true"}
@@ -805,6 +808,7 @@ class JourneysTest(unittest.TestCase):
             inputs, BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
             KSLIP_PARAM_BOG84_DENSITY="/fixtures/density", SLIPWAY_PARAM_BOG84_DENSITY="/fixtures/density",
             SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse", **scratch_params,
+            **{name.replace("KSLIP_", "SLIPWAY_", 1): value for name, value in inputs.items()},
         ))
         self.assertCountEqual(result["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
@@ -890,7 +894,8 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(diagnostic, blocked.stderr)
         admitted_file.write_text(json.dumps(retry))
-        for regression in ("cpu", "density", "density path", "clickhouse alias", "scratch alias", "journey selection"):
+        for regression in ("cpu", "density", "density path", "clickhouse alias", "scratch alias",
+                           "journey selection", "direct journey selection", "direct candidate lease"):
             with self.subTest(pod_admission_regression=regression):
                 admitted = json.loads(json.dumps(pod_spec))
                 [verify_container] = admitted["containers"]
@@ -910,6 +915,11 @@ class JourneysTest(unittest.TestCase):
                     }[regression]
                     next(item for item in verify_container["env"]
                          if item["name"] == alias)["value"] = "/obsolete/input"
+                elif regression == "direct journey selection":
+                    next(item for item in verify_container["env"]
+                         if item["name"] == "SLIPWAY_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
+                elif regression == "direct candidate lease":
+                    verify_container["env"].append({"name": "SLIPWAY_CANDIDATE_COMMIT", "value": "0" * 40})
                 else:
                     next(item for item in verify_container["env"]
                          if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
@@ -1008,9 +1018,10 @@ class JourneysTest(unittest.TestCase):
                 prepared = subprocess.run([checker, "--prepare-o2", str(source)],
                                           check=True, capture_output=True, text=True, timeout=5)
                 [retry] = json.loads(prepared.stdout)["spec"]["template"]["spec"]["containers"]
+                aliases = {name.replace("KSLIP_", "SLIPWAY_", 1): value
+                           for name, value in env.items() if name.startswith("KSLIP_")}
                 self.assertEqual({item["name"]: item["value"] for item in retry["env"]},
-                                 dict(env, BOG84_O4_WORKLOAD="/bog-workload", **scratch_params,
-                                      **{f"SLIPWAY_PARAM_{parameter}": path}))
+                                 {**env, **aliases, **scratch_params, "BOG84_O4_WORKLOAD": "/bog-workload"})
                 self.assertEqual({mount["mountPath"] for mount in retry["volumeMounts"]}, expected_mounts)
                 if journey_id == journeys.BOG84_DENSITY and path == "/custom/density":
                     source_pod.pop("volumes")
@@ -1468,11 +1479,11 @@ class JourneysTest(unittest.TestCase):
             "SLIPWAY_PARAM_BOG84_WORKDIR": "",
             "KSLIP_PARAM_BOG84_WORKDIR": "",
             "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
-            "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
             "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse",
             # A private test directory stands in for the external volume mount.
             "BOG84_O4_WORKLOAD": "/bog-workload",
             **(job_env or {}),
+            "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
             "EXPECTED_SCRATCH_ROOT": str(workload),
         }
         for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR", "BOG84_O4_WORKLOAD", "TMPDIR"):
@@ -1648,24 +1659,26 @@ class JourneysTest(unittest.TestCase):
         reached = "O2/J3 read the verified bundle and reached archive setup"
         parameter = (job_env or {}).get("KSLIP_PARAM_BOG84_DENSITY")
         admitted_path = str(bundle) if parameter == "/fixtures/density" else parameter
+        missing_mount = bundle.parent / "unmounted-density"
         cases = [
-            ("", str(bundle / "missing"), "check the density bundle at", False),
-            ("", str(bundle), reached, True),
-            (str(bundle), str(bundle / "ignored"), reached, True),
-            ("", "", reached, True),
+            ("", "", missing_mount, "check the density bundle at", False),
+            ("", str(bundle / "missing"), bundle, "check the density bundle at", False),
+            ("", str(bundle), bundle, reached, True),
+            (str(bundle), str(bundle / "ignored"), bundle, reached, True),
+            ("", "", bundle, reached, True),
         ]
         if admitted_path is not None:
-            cases.append(("", admitted_path, reached, True))
-        for canonical, managed, expected, launched in cases:
+            cases.append(("", admitted_path, bundle, reached, True))
+        for canonical, managed, default_mount, expected, launched in cases:
             launch_env = dict(job_env or {})
             for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR"):
                 if launch_env.get(name) == "/bog-workload":
                     launch_env[name] = str(bundle.parent)
-            with self.subTest(canonical=canonical, managed=managed), \
+            with self.subTest(canonical=canonical, managed=managed, default_mount=default_mount), \
                  patch.dict(os.environ, {**launch_env, "BOG84_O4_WORKLOAD": str(bundle.parent),
                                          "KSLIP_PARAM_BOG84_DENSITY": managed,
                                          "SLIPWAY_PARAM_BOG84_DENSITY": canonical}), \
-                 patch.object(journeys, "BOG84_DENSITY_MOUNT", bundle), \
+                 patch.object(journeys, "BOG84_DENSITY_MOUNT", default_mount), \
                  patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
                 result, = journeys.run_journeys(["bog/8.4/O2/J3"], registry, self.binary,
                                                 directory=directory, timeout=5)
