@@ -173,7 +173,27 @@ class JourneysTest(unittest.TestCase):
             [str(check), "--prepare-o1", str(manifest)],
             check=True, capture_output=True, text=True, timeout=5,
         )
-        retry = json.loads(proc.stdout)
+        kubectl = base / "kubectl"
+        kubectl.write_text(dedent("""\
+            #!/bin/sh
+            case "$*" in
+                "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
+                "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
+                *) exit 99 ;;
+            esac
+            """))
+        kubectl.chmod(0o755)
+        kube_env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}",
+                        FAILED_JOB=str(manifest), REAL_KUBECTL=shutil.which("kubectl"))
+        command = [str(check), "--prepare-o1", "kagent"]
+        live = subprocess.run([*command, "local-intake"], env=kube_env, check=True,
+                              capture_output=True, text=True, timeout=5)
+        retry = json.loads(live.stdout)
+        self.assertEqual(retry, json.loads(proc.stdout))
+        missing = subprocess.run([*command, "missing"], env=kube_env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
         self.assertEqual(retry["metadata"], {"generateName": "bog84-o1-retry-", "namespace": "kagent", "labels": {}})
         self.assertNotIn("status", retry)
         self.assertNotIn("selector", retry["spec"])
@@ -210,7 +230,7 @@ class JourneysTest(unittest.TestCase):
 
         container["env"] = [*inputs, {"name": "KSLIP_PARAM_BOG84_HOST", "value": "gcp-us-central1"}]
         manifest.write_text(json.dumps(failed_job))
-        cloud = subprocess.run([str(check), "--prepare-o1", str(manifest)],
+        cloud = subprocess.run([str(check), "--prepare-o1", "kagent", "local-intake"], env=kube_env,
                                capture_output=True, text=True, timeout=5)
         self.assertEqual(cloud.returncode, 2, cloud.stdout + cloud.stderr)
         self.assertEqual(cloud.stdout, "")
