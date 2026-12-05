@@ -118,3 +118,11 @@ focused uncached race run passed `TestLiveIngestDuringArchiveReads` (6.38s)
 and `TestLiveTailReplaysRepeatedGapsAcrossCheckpoints` (4.82s). These are
 diagnostic results for this revision. The full touched-package run provides
 the separate deterministic race verdict.
+
+The retained Job for `bog-journeys-check-o4-9d42d2b0-5470d9-9616` had a
+`100m` CPU request, a one-CPU limit, and no workload volume or worker
+selector. Its Kind cluster ran stock kslip v0.3.1 and had neither the
+`bog-linux-01` worker nor the `kagent/bog-84-workload` claim. Preparing the
+retry from its retained WorkflowRun produced a four-CPU request and limit,
+the ext4 scratch and comparator mounts, and the original pinned image and
+Bog commit. The manifest needs a qualified destination before submission.

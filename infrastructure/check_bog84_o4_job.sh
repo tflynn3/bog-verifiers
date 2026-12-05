@@ -114,8 +114,8 @@ journey_params='
     def o4_retry($ids):
         o4_selected($ids) and
         all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
-    def ext4_workspace($ids; $host):
-        local_intake($ids; $host) or ($ids | index("bog/8.4/O4/J1")) != null;
+    def workload_workspace($ids; $host):
+        local_intake($ids; $host) or o4_selected($ids);
     def density_mounted($pod; $verify; $density):
         if $density == "" or $density == "/fixtures/density" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
@@ -334,7 +334,7 @@ if [ -n "$prepare" ]; then
         if $prepare == "o1" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
-                 if ext4_workspace(journeys($env); param($env; "BOG84_HOST")) and
+                 if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
                     param($env; "BOG84_WORKDIR") == "" then
                      .env |= (map(select(.name != "KSLIP_PARAM_BOG84_WORKDIR" and
                                          .name != "SLIPWAY_PARAM_BOG84_WORKDIR")) +
@@ -446,7 +446,7 @@ qualified_job() {
             $env.TMPDIR == "/bog-workload" and matching_o4_aliases($env)
          else true end)
      else true end) and
-    (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
+    (if workload_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then
         matching_aliases($env; "BOG84_DENSITY") and density_mounted($pod; $verify; $density)
      else true end) and
@@ -484,9 +484,11 @@ if ! qualified_job "$job_spec"; then
         ($pod.containers[] | select(.name == "verify")) as $verify |
         ($verify | params) as $env | param($env; "BOG84_WORKDIR") as $workdir |
         journeys($env) as $ids | param($env; "BOG84_HOST") as $host |
-        select(ext4_workspace($ids; $host) and
+        select(workload_workspace($ids; $host) and
             $workdir != "" and (writable_mount($pod; $verify; $workdir) | not)) |
-        (if local_intake($ids; $host) then "O1/J3" else "O4/J1" end) as $journey |
+        (if local_intake($ids; $host) then "O1/J3"
+         elif ($ids | index("bog/8.4/O4/J1")) != null then "O4/J1"
+         else "O4/J2" end) as $journey |
         "\($journey) workspace override \($workdir) must point to a writable ext4 mount. Clear BOG84_WORKDIR to use /bog-workload."
     ' >&2
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'

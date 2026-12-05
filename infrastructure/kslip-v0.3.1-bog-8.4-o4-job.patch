@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,99 @@
+@@ -423,7 +423,102 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -82,11 +82,14 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
-+	if localIntake && params["BOG84_WORKDIR"] == "" {
++	if (localIntake || o4) && params["BOG84_WORKDIR"] == "" {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
 +	if o4 && params["ARTIFACT_DIR"] == "" {
 +		setParam("ARTIFACT_DIR", "/bog-workload")
++	}
++	if o4 {
++		container.Env = append(container.Env, corev1.EnvVar{Name: "TMPDIR", Value: "/bog-workload"})
 +	}
 +	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
@@ -107,7 +110,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,161 @@
 +package workflow
 +
 +import (
@@ -163,7 +166,7 @@
 +			case "default local O1/J3":
 +				params["bog84_workdir"] = ""
 +				wantWorkdir = "/bog-workload"
-+			case "live intake", "both":
++			case "live intake", "raw search", "both", "operator tool":
 +				wantWorkdir = "/bog-workload"
 +			case "explicit local O1/J3":
 +				params["bog84_workdir"] = "/custom/scratch"
@@ -219,6 +222,9 @@
 +			}
 +			if envValues["BOG84_O4_WORKLOAD"] != scratch.MountPath || envValues["KSLIP_PARAM_JOURNEYS"] != tc.ids {
 +				t.Fatal("missing explicit benchmark workspace")
++			}
++			if (slices.Contains(ids, "bog/8.4/O4/J1") || slices.Contains(ids, "bog/8.4/O4/J2")) && envValues["TMPDIR"] != "/bog-workload" {
++				t.Fatal("missing O4 temporary workspace")
 +			}
 +			if envValues["KSLIP_PARAM_ARTIFACT_DIR"] != wantArtifacts {
 +				t.Fatalf("expected artifact directory %q, got %+v", wantArtifacts, envValues)

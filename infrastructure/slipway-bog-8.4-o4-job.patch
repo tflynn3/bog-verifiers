@@ -79,7 +79,7 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
-+	if localIntake && params["BOG84_WORKDIR"] == "" {
++	if (localIntake || o4) && params["BOG84_WORKDIR"] == "" {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
 +	if o4 && params["ARTIFACT_DIR"] == "" {

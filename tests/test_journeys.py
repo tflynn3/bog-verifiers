@@ -614,12 +614,15 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn("mirror of the original verifier image digest", blocked.stderr)
 
-        params = dict(inputs, KSLIP_PARAM_JOURNEYS=ids[0], KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay")
-        verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
-        source.write_text(json.dumps(job))
-        blocked = subprocess.run(command, capture_output=True, text=True, timeout=5)
-        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
-        self.assertIn("O4/J1 workspace override /tmp/overlay must point to a writable ext4 mount", blocked.stderr)
+        for selected in ids:
+            with self.subTest(unmounted_workspace=selected):
+                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay")
+                verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
+                source.write_text(json.dumps(job))
+                blocked = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn(f"{selected.removeprefix('bog/8.4/')} workspace override /tmp/overlay "
+                              "must point to a writable ext4 mount", blocked.stderr)
 
         for selected, custom_tool, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
@@ -633,7 +636,8 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(any(mount["mountPath"] == "/bog-tools" for mount in container["volumeMounts"]),
                                  expected_tool_mount)
                 env = {item["name"]: item["value"] for item in container["env"]}
-                self.assertEqual(env.get("KSLIP_PARAM_BOG84_WORKDIR"), "/bog-workload" if selected == ids[0] else None)
+                self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
                                  "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], env["KSLIP_PARAM_BOG84_CLICKHOUSE"])
@@ -676,7 +680,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(env["KSLIP_PARAM_REPOSITORY"], repository)
         self.assertEqual(env, standalone_env(env))
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
-        self.check_bog84_workload_setup(((quota, 4),), selected_ids=ids, job_env=env)
+        self.check_bog84_workload_setup((("100000", 4), (quota, 4)), selected_ids=ids, job_env=env)
 
         for layer, file, changed in (
             ("Job", admitted_job, ("KSLIP_PARAM_COMMIT", "3" * 40)),
