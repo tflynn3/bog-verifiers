@@ -83,3 +83,22 @@ and `SLIPWAY_PARAM_BOG83_WORKDIR` pointing to the ext4 workload mount. Run the
 same ID and image on the GCP us-central1 n2-standard-8 with
 `SLIPWAY_PARAM_BOG83_HOST=gcp-us-central1` and `SLIPWAY_PARAM_BOG83_WORKDIR`
 pointing to its 375 GB Local SSD mount. Acceptance requires both host runs.
+
+For Bog 8.4 O1/J3 and O4/J1, set `SLIPWAY_PARAM_BOG84_WORKDIR` to the
+provisioned workload volume. O1/J3 runs on both `bog-linux-01` (ext4) and
+`gcp-us-central1` (the 375 GB Local SSD on a us-central1 n2-standard-8).
+Select the run with `SLIPWAY_PARAM_BOG84_HOST`. O4/J1 uses bog-linux-01.
+Performance journeys need four CPUs. The image packages the checksum-checked
+mixed Loghub inputs, v8.3.0, VictoriaLogs, SQLite, and DuckDB with httpfs.
+
+For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
+multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
+For O2/J3, build the density bundle offline from the four Zenodo 8196385
+archives with the CLP core executable and zstd on PATH.
+
+```sh
+python3 -B journeys/8.4/density_fixture.py <archives> <new-bundle-directory> <clp-core-executable>
+```
+
+Mount the resulting directory read-only at `/fixtures/density` or set
+`SLIPWAY_PARAM_BOG84_DENSITY` to the mount path.

@@ -167,6 +167,32 @@ RUN mkdir /loghub-inputs /fixtures \
     && python3 -B /fixture-builder/build_mixed_loghub.py /loghub-inputs /fixtures/mixed-loghub.ndjson \
     && printf '%s  %s\n' 11897126c0fe855fcb7de239bfefc96945e304ed41a809daa05a2db8300de32e /fixtures/mixed-loghub.ndjson | sha256sum -c -
 
+FROM toolchain AS bog-v83
+RUN git clone -q --depth 1 --branch v8.3.0 https://github.com/tflynn3/bog.git /baseline
+WORKDIR /baseline
+RUN test "$(git rev-parse HEAD)" = 6142cc3634f465be06a71244073ab1aefbe39b11 \
+    && go build -buildvcs=true -mod=readonly -trimpath -o /bog-v8.3.0 ./cmd/bog
+
+FROM bog-83-loghub AS bog-84-loghub
+COPY --from=bog-v83 /baseline/bench/retained-history/mixed-loghub-fixture.py /fixture-builder/
+RUN python3 -B /fixture-builder/mixed-loghub-fixture.py /loghub-inputs /fixtures/loghub-84-default.ndjson \
+    && python3 -B /fixture-builder/mixed-loghub-fixture.py /loghub-inputs /fixtures/loghub-84-dec03.ndjson --day 2026-12-03 \
+    && python3 -B /fixture-builder/mixed-loghub-fixture.py /loghub-inputs /fixtures/loghub-84-dec04.ndjson --day 2026-12-04 \
+    && cd /fixtures \
+    && printf '%s  %s\n' \
+        74506c99456e685f62381259f6e9b46638117b3bedb0368f1966084f752dee13 loghub-84-default.ndjson \
+        20e728654759b6067dda01ff9641f25c6669fc3fc5e1d27770f4d79fb1500a28 loghub-84-dec03.ndjson \
+        a1bfd517cfa404587c5298a0f19971dcb8506cf939ab872b8447396d6abd2d43 loghub-84-dec04.ndjson \
+        | sha256sum -c -
+
+FROM toolchain AS bog-84-duckdb
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip \
+    && /usr/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --target /duckdb duckdb==1.4.3 \
+    && case "$(dpkg --print-architecture)" in amd64) arch=amd64 ;; arm64) arch=arm64 ;; *) exit 2 ;; esac \
+    && curl -fsSL --retry 3 "https://extensions.duckdb.org/v1.4.3/linux_$arch/httpfs.duckdb_extension.gz" -o /httpfs.gz \
+    && gzip -dc /httpfs.gz > /httpfs.duckdb_extension \
+    && PYTHONPATH=/duckdb /usr/bin/python3 -c 'import duckdb; duckdb.connect().execute("LOAD '\''/httpfs.duckdb_extension'\''")'
+
 FROM toolchain AS bog-blackbox
 LABEL org.opencontainers.image.title="bog-verifiers"
 WORKDIR /verifier
@@ -214,7 +240,10 @@ COPY corpus/ /verifier/corpus/
 COPY --from=loghub /loghub/ /verifier/corpus/
 COPY --from=bog-81-fixtures /archives/ /verifier/corpus/
 COPY probes/ /verifier/probes/
-COPY --from=bog-83-loghub /fixtures/ /fixtures/
+COPY --from=bog-84-loghub /fixtures/ /fixtures/
+COPY --from=bog-v83 /bog-v8.3.0 /verifier/bog-v8.3.0
+COPY --from=bog-84-duckdb /duckdb/ /verifier/duckdb/
+COPY --from=bog-84-duckdb /httpfs.duckdb_extension /verifier/httpfs.duckdb_extension
 RUN python3 -B /verifier/journeys/7.1/fixture.py > /verifier/corpus/bog-7.1-history.ndjson
 RUN python3 -B /verifier/journeys/7.2/dataset.py /verifier/corpus \
     && zstd -q -T1 -3 /verifier/corpus/bog-7.2-comparators.ndjson -o /verifier/corpus/bog-7.2-comparators-level3.zst \
