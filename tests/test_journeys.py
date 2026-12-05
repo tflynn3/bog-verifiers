@@ -219,7 +219,10 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_standalone_retry_launches_both_frozen_entry_points(self):
         ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
         inputs = {"KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_JOURNEYS": ",".join(ids),
-                  "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BOG84_CLICKHOUSE": ""}
+                  "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BOG84_CLICKHOUSE": "",
+                  # The factory entrypoint overwrites even a nonempty Slipway alias.
+                  "SLIPWAY_PARAM_JOURNEYS": ids[0],
+                  "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "/obsolete/clickhouse"}
         original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
                               "limits": {"cpu": "1", "memory": "1Gi"}}
         verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier",
@@ -279,7 +282,7 @@ class JourneysTest(unittest.TestCase):
                 env = {item["name"]: item["value"] for item in container["env"]}
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
                                  "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
-                self.assertNotIn("SLIPWAY_PARAM_BOG84_CLICKHOUSE", env)
+                self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], inputs["SLIPWAY_PARAM_BOG84_CLICKHOUSE"])
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
@@ -453,7 +456,10 @@ class JourneysTest(unittest.TestCase):
                         *) printf '%s' '{"items":[{"metadata":{"name":"worker-27"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4000m"}}}]}' ;;
                     esac
                     ;;
-                *" get pvc "*) printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM" ;;
+                *" get pvc "*)
+                    [ "$KUBE_CLAIM" != absent ] || exit 1
+                    printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM"
+                    ;;
                 *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
             esac
             """))
@@ -465,6 +471,7 @@ class JourneysTest(unittest.TestCase):
             ("bog-linux-01", "Bound", "registry.example/kslip:latest", digest, 2, False),
             ("absent", "Bound", digest, digest, 2, False),
             ("wrong-hostname-label", "Bound", digest, digest, 2, False),
+            ("bog-linux-01", "absent", digest, digest, 2, False),
             ("bog-linux-01", "Pending", digest, digest, 2, False),
             ("bog-linux-01", "Bound", digest, "ghcr.io/kslip-dev/kslip:v0.3.1", 2, True),
             ("bog-linux-01", "Bound", digest, digest, 0, True),

@@ -29,13 +29,18 @@ case "$1" in
     --preflight) namespace=$2; job= ;;
 esac
 failed=0
-# Use the same precedence and list parsing as the verifier launch path.
+# The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
 journey_params='
     def params:
         (.env // []) | map({key: .name, value: .value}) | from_entries;
     def param($env; $name):
-        [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
-        | map(select(. != null and . != "")) | first // "";
+        ("KSLIP_PARAM_" + $name) as $key |
+        if ($env | has("KSLIP_PARAM_MODE") and has($key)) then
+            $env[$key] // ""
+        else
+            [$env["SLIPWAY_PARAM_" + $name], $env[$key]]
+            | map(select(. != null and . != "")) | first // ""
+        end;
     def journeys($env):
         param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
     def density_mounted($verify; $density):
@@ -56,19 +61,24 @@ if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
     exit 2
 fi
-if ! "$manifest" && ! kube get nodes -l kubernetes.io/hostname=bog-linux-01 -o json | jq -e '
+if ! "$manifest" && ! {
+    nodes=$(kube get nodes -l kubernetes.io/hostname=bog-linux-01 -o json) &&
+    printf '%s\n' "$nodes" | jq -es '
     def millicpu:
         if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
-    [.items[] | select(
+    length == 1 and any(.[0].items[];
         .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True") and
         ((.status.allocatable.cpu // "0") | millicpu >= 4000)
-    )] | length > 0
-' >/dev/null; then
+    )
+' >/dev/null
+}; then
     echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=bog-linux-01 with at least four allocatable CPUs" >&2
     failed=1
 fi
-if ! "$manifest" && ! kube -n "$namespace" get pvc bog-84-workload -o json |
-    jq -e '.status.phase == "Bound"' >/dev/null; then
+if ! "$manifest" && ! {
+    claim=$(kube -n "$namespace" get pvc bog-84-workload -o json) &&
+    printf '%s\n' "$claim" | jq -es 'length == 1 and .[0].status.phase == "Bound"' >/dev/null
+}; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
     failed=1
 fi
@@ -138,7 +148,7 @@ if [ -n "$prepare" ]; then
                      mount("/bog-tools"; "tools") |
                      if $tool == "" then
                          # The factory kslip entrypoint copies KSLIP_* over SLIPWAY_*.
-                         (if $env.KSLIP_PARAM_MODE == "journeys" then
+                         (if ($env | has("KSLIP_PARAM_MODE")) then
                              "KSLIP_PARAM_BOG84_CLICKHOUSE"
                           else "SLIPWAY_PARAM_BOG84_CLICKHOUSE" end) as $name |
                          .env |= (map(select(.name != $name)) +
@@ -256,6 +266,12 @@ import subprocess
 import sys
 import tempfile
 
+# kubectl exec bypasses the factory entrypoint and sees the original variables.
+if "KSLIP_PARAM_MODE" in os.environ:
+    for name, value in list(os.environ.items()):
+        if name.startswith("KSLIP_"):
+            os.environ["SLIPWAY_" + name.removeprefix("KSLIP_")] = value
+
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
 from bench import FIXTURES, bundled, cpus, tool
@@ -312,6 +328,13 @@ if ids & {"bog/8.4/O4/J2", BOG84_RAW_SEARCH}:
     version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)
     if not re.search(r"\b26\.12\.1\.1370\b", version):
         raise RuntimeError(f"expected ClickHouse 26.12.1.1370, got {version.strip()}")
+if "bog/8.4/O4/J2" in ids:
+    # Exercise the frozen worker startup and packaged httpfs without S3 traffic.
+    worker = "/verifier/journeys/8.4/parquet_worker.py"
+    reply = subprocess.check_output([sys.executable, "-B", worker, "serve", "1"],
+                                    stdin=subprocess.DEVNULL, text=True, timeout=5)
+    if reply.strip() != "true":
+        raise RuntimeError(f"O4/J2 DuckDB httpfs startup returned {reply.strip()!r}")
 ' || {
         echo "Runtime provisioning check failed for $namespace/$pod" >&2
         exit 2
