@@ -40,7 +40,7 @@ case "$1" in
 esac
 retry_namespace=
 retry_repository=
-if [ "$prepare" = o1 ]; then
+if [ "$prepare" = o1 ] || [ "$prepare" = o4 ]; then
     retry_namespace=${BOG84_RETRY_NAMESPACE:-}
     retry_repository=${BOG84_RETRY_REPOSITORY:-}
     case "$retry_namespace" in
@@ -82,6 +82,8 @@ journey_params='
     def o4_retry($ids):
         any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
         all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
+    def ext4_workspace($ids; $host):
+        local_intake($ids; $host) or ($ids | index("bog/8.4/O4/J1")) != null;
     def density_mounted($verify; $density):
         if $density == "" or $density == "/fixtures/density" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
@@ -213,7 +215,8 @@ if [ -n "$prepare" ]; then
                 (map(select(.name != "KSLIP_PARAM_REPOSITORY" and .name != "SLIPWAY_PARAM_REPOSITORY")) +
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
-        elif $prepare == "o2" or $prepare == "o4" then
+        else . end |
+        if $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |
@@ -273,7 +276,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true and .subPathExpr == null) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
-    (if local_intake($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
+    (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
@@ -300,9 +303,11 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         .spec.template.spec as $pod |
         ($pod.containers[] | select(.name == "verify")) as $verify |
         ($verify | params) as $env | param($env; "BOG84_WORKDIR") as $workdir |
-        select(local_intake(journeys($env); param($env; "BOG84_HOST")) and
+        journeys($env) as $ids | param($env; "BOG84_HOST") as $host |
+        select(ext4_workspace($ids; $host) and
             $workdir != "" and (writable_mount($pod; $verify; $workdir) | not)) |
-        "O1/J3 workspace override \($workdir) must point to a writable ext4 mount. Clear BOG84_WORKDIR to use /bog-workload."
+        (if local_intake($ids; $host) then "O1/J3" else "O4/J1" end) as $journey |
+        "\($journey) workspace override \($workdir) must point to a writable ext4 mount. Clear BOG84_WORKDIR to use /bog-workload."
     ' >&2
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") |

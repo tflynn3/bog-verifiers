@@ -287,7 +287,9 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_standalone_retry_launches_both_frozen_entry_points(self):
         ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
         inputs = {"KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_JOURNEYS": ",".join(ids),
-                  "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BOG84_CLICKHOUSE": "",
+                  "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BRANCH": "main",
+                  "KSLIP_PARAM_REPOSITORY": "http://bog-git.kagent.svc.cluster.local/bog.git",
+                  "KSLIP_PARAM_BOG84_CLICKHOUSE": "",
                   # The factory entrypoint overwrites even a nonempty Slipway alias.
                   "SLIPWAY_PARAM_JOURNEYS": ids[0],
                   "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "/obsolete/clickhouse"}
@@ -355,6 +357,31 @@ class JourneysTest(unittest.TestCase):
             ((str(old_limit * 100000), retry_limit), (str(retry_limit * 100000), retry_limit)),
             selected_ids=ids, job_env=env,
         )
+
+        # Export the same failed Job to a qualified cluster and keep both frozen
+        # entry points runnable when the source Git endpoint is cluster-local.
+        repository = "https://git.example/bog.git"
+        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository)
+        portable = subprocess.run([*live_command, "o4-old"], env=portable_env, check=True,
+                                  capture_output=True, text=True, timeout=5)
+        retry = json.loads(portable.stdout)
+        self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
+        [container] = retry["spec"]["template"]["spec"]["containers"]
+        portable_inputs = {item["name"]: item["value"] for item in container["env"]}
+        self.assertEqual(portable_inputs, dict(
+            inputs, KSLIP_PARAM_REPOSITORY=repository, SLIPWAY_PARAM_REPOSITORY=repository,
+            BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+        ))
+        portable_inputs.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                                for name, value in portable_inputs.items() if name.startswith("KSLIP_")})
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=portable_inputs)
+
+        params = dict(inputs, KSLIP_PARAM_JOURNEYS=ids[0], KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay")
+        verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
+        source.write_text(json.dumps(job))
+        blocked = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("O4/J1 workspace override /tmp/overlay must point to a writable ext4 mount", blocked.stderr)
 
         for selected, custom_tool, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),

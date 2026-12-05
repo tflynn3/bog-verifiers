@@ -140,6 +140,18 @@ infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
 infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
 ```
 
+If the source cluster has no qualified worker or claim, export the retry for
+the benchmark cluster. Set `BOG84_RETRY_REPOSITORY` when the destination
+cannot reach the original Git endpoint. The ClickHouse mount is still added
+for O4/J2 when it uses the provisioned comparator.
+
+```sh
+BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
+  infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
+KUBECONFIG=/path/to/benchmark.kubeconfig \
+  infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks
+```
+
 The [Job checker](infrastructure/check_bog84_o4_job.sh) also supports
 `--standalone --runtime NAMESPACE JOB` to verify the running pod's effective
 CPU quota, affinity, scratch filesystem, and tools.
