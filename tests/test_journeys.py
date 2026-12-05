@@ -1334,6 +1334,9 @@ class JourneysTest(unittest.TestCase):
             printf '%s\\n' "$*" >> "$KUBE_CALLS"
             case " $* " in
                 *" get nodes "*)
+                    if [ -n "$EXPECTED_WORKER" ]; then
+                        case " $* " in *" kubernetes.io/hostname=$EXPECTED_WORKER "*) ;; *) exit 3 ;; esac
+                    fi
                     case "$KUBE_WORKER" in
                         absent) exit 1 ;;
                         wrong-hostname-label) printf '%s' '{"items":[]}' ;;
@@ -1351,8 +1354,11 @@ class JourneysTest(unittest.TestCase):
                         printf '%s' '{"spec":{"hostPath":{"path":"/tmp/empty"}}}'
                     else
                         printf '%s' \
-                        '{"spec":{"local":{"path":"/srv/bog-84-workload"},"claimRef":{"namespace":"kagent","name":"bog-84-workload"},"nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["bog-linux-01"]}]}]}}}}'
+                        '{"spec":{"local":{"path":"/srv/bog-84-workload"},"claimRef":{"namespace":"kagent","name":"bog-84-workload"},"nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["'"${EXPECTED_WORKER:-bog-linux-01}"'"]}]}]}}}}'
                     fi
+                    ;;
+                *" get deployment "*" -o json "*)
+                    printf '{"spec":{"template":{"spec":{"containers":[{"name":"controller","env":[{"name":"BOG84_WORKLOAD_NODE","value":"%s"}]}]}}}}\\n' "$DEPLOYED_WORKER"
                     ;;
                 *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
             esac
@@ -1387,6 +1393,25 @@ class JourneysTest(unittest.TestCase):
                     self.assertLess(trace.index("get pv "), trace.index("set image"))
                     self.assertLess(trace.index("set image"), trace.index("rollout status"))
                     self.assertLess(trace.index("rollout status"), trace.index("get deployment"))
+
+        worker = "benchmark-worker"
+        for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
+            with self.subTest(deployed_worker=deployed_worker):
+                calls.write_text("")
+                env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}",
+                           BOG84_KSLIP_IMAGE=digest, BOG84_WORKLOAD_NODE=worker,
+                           EXPECTED_WORKER=worker, DEPLOYED_WORKER=deployed_worker,
+                           KUBE_CALLS=str(calls), KUBE_WORKER=worker,
+                           KUBE_CLAIM="Bound", KUBE_CONTROLLER=digest)
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                trace = calls.read_text()
+                self.assertIn("patch deployment/kslip-controller --type=strategic", trace)
+                self.assertIn(f'"value": "{worker}"', trace)
+                self.assertIn(f'"image": "{digest}"', trace)
+                self.assertLess(trace.index("get pv "), trace.index("patch deployment"))
+                if expected:
+                    self.assertIn("differs from expected benchmark-worker", result.stderr)
 
     def test_bog84_o1_intake_workspace_qualification(self):
         registry = journeys.load_registry(ROOT / "journeys")

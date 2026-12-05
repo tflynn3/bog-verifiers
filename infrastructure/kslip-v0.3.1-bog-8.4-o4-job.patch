@@ -1,6 +1,31 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,102 @@
+@@ -18,13 +18,14 @@
+
+ import (
+-	"context"
+-	"encoding/json"
+-	"errors"
+-	"fmt"
+-	"maps"
+-	"regexp"
+-	"slices"
+-	"strconv"
+-	"strings"
+-	"time"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"maps"
++	"os"
++	"regexp"
++	"slices"
++	"strconv"
++	"strings"
++	"time"
+
+@@ -423,7 +424,106 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -50,7 +75,11 @@
 +	if pod.NodeSelector == nil {
 +		pod.NodeSelector = make(map[string]string)
 +	}
-+	pod.NodeSelector["kubernetes.io/hostname"] = "bog-linux-01"
++	worker := os.Getenv("BOG84_WORKLOAD_NODE")
++	if worker == "" {
++		worker = "bog-linux-01"
++	}
++	pod.NodeSelector["kubernetes.io/hostname"] = worker
 +
 +	pod.Volumes = append(pod.Volumes, corev1.Volume{
 +		Name: "bog-84-workload",
@@ -110,7 +139,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,168 @@
 +package workflow
 +
 +import (
@@ -126,11 +155,13 @@
 +)
 +
 +func TestBog84VerifierJob(t *testing.T) {
++	t.Setenv("BOG84_WORKLOAD_NODE", "")
 +	for _, tc := range []struct {
 +		name, verifier, mode, ids, tool, density, host string
 +		wantCPU, wantMounts                            int64
 +	}{
 +		{"default local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
++		{"qualified worker label", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"explicit local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "bog-linux-01", 4000, 1},
 +		{"cloud O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "gcp-us-central1", 1000, 0},
 +		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", "", 4000, 1},
@@ -147,6 +178,11 @@
 +		{"other verifier", "other", "journeys", "bog/8.4/O4/J1", "", "", "", 1000, 0},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
++			wantWorker := "bog-linux-01"
++			if tc.name == "qualified worker label" {
++				wantWorker = "benchmark-worker"
++				t.Setenv("BOG84_WORKLOAD_NODE", wantWorker)
++			}
 +			state := runState{Reconciler: &Reconciler{}, run: newVerifiedWorkflow("https://example.com/bog")}
 +			step := v1.WorkflowStep{Verify: &v1.WorkflowVerifyStep{Verifier: tc.verifier}}
 +			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool, "bog84_density": tc.density}
@@ -163,7 +199,7 @@
 +				wantArtifacts = "/custom/artifacts"
 +			}
 +			switch tc.name {
-+			case "default local O1/J3":
++			case "default local O1/J3", "qualified worker label":
 +				params["bog84_workdir"] = ""
 +				wantWorkdir = "/bog-workload"
 +			case "live intake", "raw search", "both", "operator tool", "concurrent raw search", "archive density", "uppercase O2 parameters", "combined O2", "operator density":
@@ -190,7 +226,7 @@
 +			}
 +			if request != tc.wantCPU || container.Resources.Requests.Memory().Value() != 1<<30 ||
 +				container.Resources.Limits.Memory().Value() != 1<<30 || *pod.SecurityContext.RunAsUser != 65532 ||
-+				pod.NodeSelector["kubernetes.io/hostname"] != "bog-linux-01" ||
++				pod.NodeSelector["kubernetes.io/hostname"] != wantWorker ||
 +				len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim.ClaimName != "bog-84-workload" {
 +				t.Fatalf("incorrect benchmark Job: %+v", pod)
 +			}

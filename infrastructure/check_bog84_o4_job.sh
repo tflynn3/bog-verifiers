@@ -86,11 +86,10 @@ fi
 failed=0
 selection=${retry_preflight:-${prepare:-${storage:-$runtime_retry}}}
 worker=bog-linux-01
-worker_override=
+worker_override=${BOG84_WORKLOAD_NODE:-}
 case "$selection" in
-    o1) worker_override=${BOG84_O1_NODE:-} ;;
-    o2) worker_override=${BOG84_O2_NODE:-} ;;
-    '') worker_override=${BOG84_O2_NODE:-} ;;
+    o1) worker_override=${BOG84_O1_NODE:-$worker_override} ;;
+    o2|'') worker_override=${BOG84_O2_NODE:-$worker_override} ;;
 esac
 if [ -n "${BOG84_O1_NODE:-}" ] && [ "$selection" != o1 ]; then
     echo "BOG84_O1_NODE is only supported for O1 retry preparation and preflight" >&2
@@ -105,8 +104,8 @@ if [ -n "$worker_override" ]; then
         *[!a-z0-9.-]*|[.-]*|*[.-]) worker= ;;
         *) worker=$worker_override ;;
     esac
-    if ! "$standalone" || [ -z "$worker" ] || [ "${#worker}" -gt 63 ]; then
-        echo "The worker override must be a valid Kubernetes hostname label for a standalone retry" >&2
+    if [ -z "$worker" ] || [ "${#worker}" -gt 63 ] || { ! "$standalone" && [ -n "${BOG84_O2_NODE:-}" ]; }; then
+        echo "Set BOG84_WORKLOAD_NODE to a valid Kubernetes hostname label for managed Jobs" >&2
         exit 2
     fi
 fi
@@ -274,7 +273,15 @@ image=
 if ! "$standalone"; then
     if "$rollout"; then
         [ "$failed" -eq 0 ] || exit 2
-        kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
+        if [ -n "${BOG84_WORKLOAD_NODE:-}" ]; then
+            controller_patch=$(jq -n --arg image "$BOG84_KSLIP_IMAGE" --arg worker "$worker" '
+                {spec:{template:{spec:{containers:[{name:"controller", image:$image,
+                    env:[{name:"BOG84_WORKLOAD_NODE", value:$worker, valueFrom:null}]}]}}}}
+            ') || exit 2
+            kube -n kslip-system patch deployment/kslip-controller --type=strategic -p "$controller_patch" || exit 2
+        else
+            kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
+        fi
         kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
     else
         kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
@@ -292,6 +299,15 @@ if ! "$standalone"; then
     if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
         echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
         failed=1
+    fi
+    if [ -n "${BOG84_WORKLOAD_NODE:-}" ]; then
+        deployed_worker=$(kube -n kslip-system get deployment kslip-controller -o json |
+            jq -er '.spec.template.spec.containers[] | select(.name == "controller") |
+                .env[]? | select(.name == "BOG84_WORKLOAD_NODE") | .value') || deployed_worker=
+        if [ "$deployed_worker" != "$worker" ]; then
+            echo "Controller workload hostname ${deployed_worker:-unset} differs from expected $worker" >&2
+            failed=1
+        fi
     fi
 fi
 
@@ -509,7 +525,6 @@ qualified_job() {
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == $worker and
-    ($worker == "bog-linux-01" or $prepare == "o1" or o2_retry($ids)) and
     (if $prepare != "" then ($pod.nodeName // "") == $bound_node else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and

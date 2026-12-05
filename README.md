@@ -148,6 +148,10 @@ If the qualified `bog-linux-01` host is registered under another Kubernetes
 hostname label, set `BOG84_O1_NODE` to that label for both preparation and
 preflight, and when rendering storage. This changes Kubernetes placement while
 keeping O1/J3's `bog-linux-01` benchmark profile.
+For managed Jobs, set `BOG84_WORKLOAD_NODE` to that label when rendering
+storage with `--storage-o1` and when running `--rollout` and `--preflight`.
+The rollout verifies the local claim on that worker and sets the controller
+image and workload hostname in the same Deployment update.
 
 Once the submitted retry is running, use the same Kubernetes context and
 `BOG84_O1_NODE` setting to check the actual Pod's placement, CPU affinity,
