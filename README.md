@@ -84,6 +84,31 @@ generated Job template contains the node selector and workload mount. For
 externally generated Jobs, apply the
 [Job patch](infrastructure/bog-8.3-ext4-job.patch.yaml) before creation.
 
+### Bog 8.4 O4 benchmark Jobs
+
+Both O4 journeys need a four-CPU verifier Job on `bog-linux-01`. O4/J1
+requires writable ext4 scratch. On that worker, prepare
+`/srv/bog-84-workload/scratch` on ext4 for UID/GID 65532 and put the pinned
+ClickHouse 26.12.1.1370 executable at `/srv/bog-84-workload/tools/clickhouse`
+for O4/J2. Bind the [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml)
+in the destination namespace and make the pinned verifier image available on
+the worker.
+
+For a managed run, roll out the
+[patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
+before creating a new Job. For a standalone retry, prepare a fresh manifest
+from the failed Job, retaining its pinned image, commit, and journey selection.
+Run the preflight against the destination cluster before submitting the retry.
+
+```sh
+infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
+infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
+```
+
+The [Job checker](infrastructure/check_bog84_o4_job.sh) also supports
+`--standalone --runtime NAMESPACE JOB` to verify the running pod's effective
+CPU quota, affinity, scratch filesystem, and tools.
+
 ## Default coverage
 
 - Captured Apache, Git daemon, and application logs and seeded events exercise

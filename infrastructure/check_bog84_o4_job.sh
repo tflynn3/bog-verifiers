@@ -24,8 +24,9 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
             ;;
     esac
 fi
-if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
+if [ "$#" -ne 2 ] ||
+   { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
     exit 2
 fi
 
@@ -55,6 +56,9 @@ journey_params='
     def o2_retry($ids):
         any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
         all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3");
+    def o4_retry($ids):
+        any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
+        all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
     def density_mounted($verify; $density):
         if $density == "" or $density == "/fixtures/density" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
@@ -97,7 +101,7 @@ fi
 
 # An unrelated or dynamically provisioned Bound claim cannot supply the
 # worker-local scratch, tools and density subdirectories.
-if ! "$manifest" && ! "$standalone" && [ "$failed" -eq 0 ] && ! {
+if ! "$manifest" && [ "$failed" -eq 0 ] && ! {
     volume=$(printf '%s\n' "$claim" | jq -er '.spec.volumeName | select(length > 0)') &&
     pv=$(kube get pv "$volume" -o json) &&
     printf '%s\n' "$pv" | jq -e --arg ns "$namespace" '
@@ -140,7 +144,11 @@ fi
 
 if [ -z "$job" ]; then
     [ "$failed" -eq 0 ] || exit 2
-    echo "Controller rollout, worker and claim checked in $namespace. Check the generated Job after submission."
+    if "$standalone"; then
+        echo "Worker and local claim checked in $namespace for a standalone retry."
+    else
+        echo "Controller rollout, worker and claim checked in $namespace. Check the generated Job after submission."
+    fi
     exit 0
 fi
 
@@ -217,8 +225,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
      elif $prepare == "o2" then
         o2_retry($ids)
      elif $prepare == "o4" then
-        any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
-        all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2")
+        o4_retry($ids)
      else true end) and
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
@@ -231,9 +238,9 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         .resources.requests.cpu != null and .resources.requests.cpu == .resources.limits.cpu and
         .resources.requests.memory != null and .resources.requests.memory == .resources.limits.memory) and
     any($pod.volumes[]?; .name == "bog-84-workload" and
-        .persistentVolumeClaim.claimName == "bog-84-workload") and
+        .persistentVolumeClaim.claimName == "bog-84-workload" and .persistentVolumeClaim.readOnly != true) and
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
-        .mountPath == "/bog-workload" and .readOnly != true) and
+        .mountPath == "/bog-workload" and .readOnly != true and .subPathExpr == null) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
     (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
@@ -269,6 +276,12 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         param($env; "MODE") == "journeys" and o2_retry(journeys($env))
     ' >/dev/null; then
         echo "To prepare a standalone O2 retry on a qualified cluster, run $0 --prepare-o2 $namespace $job" >&2
+    fi
+    if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+        .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
+        param($env; "MODE") == "journeys" and o4_retry(journeys($env))
+    ' >/dev/null; then
+        echo "To prepare a standalone O4 retry on a qualified cluster, run $0 --prepare-o4 $namespace $job" >&2
     fi
     if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params as $env |

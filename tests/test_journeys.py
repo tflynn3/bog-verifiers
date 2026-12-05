@@ -364,14 +364,16 @@ class JourneysTest(unittest.TestCase):
                 "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
-                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"}}' ;;
+                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
             """))
         kubectl.chmod(0o755)
         kube_env = dict(os.environ, PATH=f"{source.parent}{os.pathsep}{os.environ['PATH']}",
-                        FAILED_JOB=str(source), REAL_KUBECTL=shutil.which("kubectl"))
+                        FAILED_JOB=str(source), REAL_KUBECTL=shutil.which("kubectl"),
+                        WORKLOAD_PV=json.dumps(self.bog84_local_volume()))
         live = subprocess.run([checker, "--prepare-o2", "kagent", "archive-o2"], env=kube_env,
                               check=True, capture_output=True, text=True, timeout=5)
         job = json.loads(live.stdout)
@@ -487,15 +489,19 @@ class JourneysTest(unittest.TestCase):
             #!/bin/sh
             case " $* " in
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
-                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"}}' ;;
+                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" get job "*) cat "$JOB_SPEC" ;;
                 *) echo "unexpected kubectl call: $*" >&2; exit 1 ;;
             esac
             """))
         kubectl.chmod(0o755)
         job_spec = base / "job.json"
-        env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}", JOB_SPEC=str(job_spec))
-        command = [str(infrastructure / "check_bog84_o4_job.sh"), "--standalone", "kagent", "archive-o4"]
+        local_volume = self.bog84_local_volume()
+        env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}", JOB_SPEC=str(job_spec),
+                   WORKLOAD_PV=json.dumps(local_volume))
+        checker = str(infrastructure / "check_bog84_o4_job.sh")
+        command = [checker, "--standalone", "kagent", "archive-o4"]
         for spec, code in ((json.dumps(manifest), 2), (patched.stdout, 0)):
             with self.subTest(code=code):
                 job_spec.write_text(spec)
@@ -503,11 +509,38 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
                 if code == 2:
                     self.assertIn("cpuRequest=100m cpuLimit=1", proc.stderr)
+                    self.assertIn(f"{checker} --prepare-o4 kagent archive-o4", proc.stderr)
                 self.assertNotIn("unexpected kubectl call", proc.stderr)
+
+        preflight = [checker, "--standalone", "--preflight", "kagent"]
+        subprocess.run(preflight, env=env, check=True, capture_output=True, text=True, timeout=5)
+        wrong_volume = dict(env, WORKLOAD_PV='{"spec":{"hostPath":{"path":"/tmp/overlay"}}}')
+        for check in (preflight, command):
+            proc = subprocess.run(check, env=wrong_volume, capture_output=True, text=True, timeout=5)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("must bind local storage at /srv/bog-84-workload", proc.stderr)
+
+        readonly_job = json.loads(patched.stdout)
+        [volume] = readonly_job["spec"]["template"]["spec"]["volumes"]
+        volume["persistentVolumeClaim"]["readOnly"] = True
+        job_spec.write_text(json.dumps(readonly_job))
+        proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("lacks Bog 8.4 benchmark provisioning", proc.stderr)
 
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env={
             item["name"]: item["value"] for item in result["env"]
         })
+
+    @staticmethod
+    def bog84_local_volume():
+        return {"spec": {
+            "local": {"path": "/srv/bog-84-workload"},
+            "claimRef": {"namespace": "kagent", "name": "bog-84-workload"},
+            "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{
+                "key": "kubernetes.io/hostname", "operator": "In", "values": ["bog-linux-01"],
+            }]}]}},
+        }}
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq for the Kubernetes Job checker")
     def test_bog84_controller_rollout_requires_worker_claim_and_matching_digest(self):
@@ -694,6 +727,12 @@ class JourneysTest(unittest.TestCase):
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_cpu_and_workspace_smoke(self):
         self.check_bog84_workload_setup((("native", 0),), native=True)
+
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_native_o4_reaches_intake_and_raw_search_setup(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True,
+                                       selected_ids=sorted(journeys.BOG84_O4_JOURNEYS))
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
