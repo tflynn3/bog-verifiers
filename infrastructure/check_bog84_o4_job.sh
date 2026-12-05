@@ -6,7 +6,7 @@ runtime=false
 rollout=false
 standalone=false
 manifest=false
-prepare_o2=false
+prepare=
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -16,7 +16,7 @@ if [ "${1:-}" = --runtime ]; then
     shift
 fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o2} JOB_FILE" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2} JOB_FILE" >&2
     exit 2
 fi
 
@@ -24,7 +24,7 @@ namespace=$1
 job=$2
 case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
-    --prepare-o2) prepare_o2=true; manifest=true; standalone=true; namespace=local; job=$2 ;;
+    --prepare-o1|--prepare-o2) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
@@ -85,18 +85,22 @@ if [ -z "$job" ]; then
     exit 0
 fi
 
-if "$prepare_o2"; then
+if [ -n "$prepare" ]; then
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    case "$prepare" in
+        o1) patch=bog-8.4-o1-j3-job.patch.yaml ;;
+        o2) patch=bog-8.4-o2-job.patch.yaml ;;
+    esac
     # A saved Job may include server identity and a selector tied to its old UID.
     # Keep the pinned image, verifier parameters and source-fetch configuration.
     patched=$(kubectl patch --local --type=strategic -f "$job" \
-        --patch-file "$infra/bog-8.4-o2-job.patch.yaml" -o json) || exit 2
-    job_spec=$(printf '%s\n' "$patched" | jq -e '
+        --patch-file "$infra/$patch" -o json) || exit 2
+    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" '
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
                 .["controller-uid"], .["job-name"]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
-        .metadata |= ({generateName: "bog84-o2-retry-", namespace, labels}
+        .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         .metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
@@ -108,7 +112,7 @@ elif "$manifest"; then
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
-if ! printf '%s\n' "$job_spec" | jq -e --argjson prepare_o2 "$prepare_o2" '
+if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" '
     def param($env; $name):
         [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
         | map(select(. != null and . != "")) | first // "";
@@ -119,7 +123,11 @@ if ! printf '%s\n' "$job_spec" | jq -e --argjson prepare_o2 "$prepare_o2" '
     param($env; "BOG84_HOST") as $host |
     param($env; "BOG84_CLICKHOUSE") as $clickhouse |
     param($env; "MODE") == "journeys" and
-    (if $prepare_o2 then
+    (if $prepare == "o1" then
+        ($ids | index("bog/8.4/O1/J3")) != null and
+        ($host == "" or $host == "bog-linux-01") and
+        all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
+     elif $prepare == "o2" then
         any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
         all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3")
      else true end) and
@@ -173,7 +181,7 @@ fi
 
 [ "$failed" -eq 0 ] || exit 2
 if "$manifest"; then
-    if "$prepare_o2"; then
+    if [ -n "$prepare" ]; then
         printf '%s\n' "$job_spec"
         exit 0
     fi

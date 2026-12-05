@@ -105,22 +105,41 @@ class JourneysTest(unittest.TestCase):
         base = Path(self.tmp.name)
         manifest = base / "job.json"
         inputs = [{"name": "KSLIP_PARAM_MODE", "value": "journeys"},
-                  {"name": "KSLIP_PARAM_JOURNEYS", "value": "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3"}]
+                  {"name": "KSLIP_PARAM_JOURNEYS", "value": "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3"},
+                  {"name": "KSLIP_PARAM_COMMIT", "value": "1" * 40}]
         security = {"seccompProfile": {"type": "RuntimeDefault"}}
         container = {"name": "verify", "image": "example.invalid/pinned-verifier",
                      "env": inputs, "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                                   "limits": {"cpu": "1", "memory": "1Gi"}}}
-        manifest.write_text(json.dumps({
-            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "local-intake"},
-            "spec": {"template": {"spec": {"containers": [container], "securityContext": security,
-                                          "restartPolicy": "Never"}}},
-        }))
+        init = {"name": "source-fetch", "image": "example.invalid/source-fetch",
+                "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
+                              "limits": {"cpu": "1", "memory": "256Mi"}}}
+        labels = {"batch.kubernetes.io/controller-uid": "old-uid"}
+        failed_job = {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "local-intake", "namespace": "kagent", "uid": "old-uid",
+                         "ownerReferences": [{"uid": "old-workflow"}]},
+            "spec": {"selector": {"matchLabels": labels},
+                     "template": {"metadata": {"labels": labels},
+                                  "spec": {"containers": [container], "initContainers": [init],
+                                           "securityContext": security, "restartPolicy": "Never"}}},
+            "status": {"failed": 1},
+        }
+        manifest.write_text(json.dumps(failed_job))
+        check = ROOT / "infrastructure/check_bog84_o4_job.sh"
         proc = subprocess.run(
-            ["kubectl", "patch", "--local", "--type=strategic", "-f", str(manifest),
-             "--patch-file", str(ROOT / "infrastructure/bog-8.4-o1-j3-job.patch.yaml"), "-o", "json"],
+            [str(check), "--prepare-o1", str(manifest)],
             check=True, capture_output=True, text=True, timeout=5,
         )
-        pod = json.loads(proc.stdout)["spec"]["template"]["spec"]
+        retry = json.loads(proc.stdout)
+        self.assertEqual(retry["metadata"], {"generateName": "bog84-o1-retry-", "namespace": "kagent", "labels": {}})
+        self.assertNotIn("status", retry)
+        self.assertNotIn("selector", retry["spec"])
+        self.assertEqual(retry["spec"]["template"]["metadata"]["labels"], {})
+        pod = retry["spec"]["template"]["spec"]
+        self.assertEqual(pod["initContainers"], [dict(init, resources={
+            "requests": init["resources"]["limits"], "limits": init["resources"]["limits"],
+        })])
         [verify_container] = pod["containers"]
         self.assertEqual(pod["securityContext"],
                          dict(security, runAsNonRoot=True, runAsUser=65532, runAsGroup=65532))
@@ -137,7 +156,6 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(verify_container["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
         ])
-        check = ROOT / "infrastructure/check_bog84_o4_job.sh"
         command = [str(check), "--manifest", str(manifest)]
         unpatched = subprocess.run(command, capture_output=True, text=True, timeout=5)
         self.assertEqual(unpatched.returncode, 2, unpatched.stdout + unpatched.stderr)
@@ -147,6 +165,13 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(patched.returncode, 0, patched.stdout + patched.stderr)
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env={item["name"]: item["value"] for item in verify_container["env"]})
+
+        container["env"] = [*inputs, {"name": "KSLIP_PARAM_BOG84_HOST", "value": "gcp-us-central1"}]
+        manifest.write_text(json.dumps(failed_job))
+        cloud = subprocess.run([str(check), "--prepare-o1", str(manifest)],
+                               capture_output=True, text=True, timeout=5)
+        self.assertEqual(cloud.returncode, 2, cloud.stdout + cloud.stderr)
+        self.assertEqual(cloud.stdout, "")
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):

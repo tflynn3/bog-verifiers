@@ -186,6 +186,19 @@ The manifest check validates the Job spec locally. The cluster preflight still
 checks the deployed controller, Ready worker and bound claim. The runtime check
 for O1/J3 also checks the December 3 intake fixture and comparator executables.
 
+To recover a failed local O1 verifier Job that lacks the mount, export the
+Job and prepare a fresh standalone manifest:
+
+```sh
+kubectl -n kagent get job "$failed_job" -o json > failed-o1.json
+infrastructure/check_bog84_o4_job.sh --prepare-o1 failed-o1.json > retry-o1.json
+```
+
+The retry keeps the pinned image, candidate and original O1 journey list. It
+removes the old Job identity and matches source-fetch init requests to limits
+for Guaranteed QoS. Submit the retry in a cluster with the qualified worker
+and bound claim. Use `--standalone --runtime` to check the retry while it runs.
+
 For a standalone retry of an O2 Job, save the failed Job and prepare a fresh
 manifest. The checker applies [the O2 resource and volume patch](../infrastructure/bog-8.4-o2-job.patch.yaml),
 discards the old Job identity and selector, and matches source-fetch init
