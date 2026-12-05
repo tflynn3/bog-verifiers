@@ -157,7 +157,8 @@ infrastructure/check_bog84_o4_job.sh kagent "$job"
 infrastructure/check_bog84_o4_job.sh --runtime kagent "$job"
 ```
 
-The preflight checks the worker's hostname label and at least four allocatable CPUs.
+The preflight checks the worker's hostname label, at least four allocatable CPUs,
+and the claim's binding to the worker-local volume at `/srv/bog-84-workload`.
 The Job check verifies resources, worker and bound claim. A one-CPU Job
 reports its actual node selector, workload claim, CPU request and CPU limit
 and exits with status 2.
@@ -284,7 +285,9 @@ archives already prepared for the frozen builder (`HDFS_1.tar.gz`,
 it verifies the published checksums and prepares byte-identical log prefixes
 with the member names the builder expects. It then runs the frozen builder
 and verifies the resulting checksums before publishing the complete directory
-at `/srv/bog-84-workload/density`.
+at `/srv/bog-84-workload/density`. It can publish over an empty directory
+created by Kubernetes. Create a fresh Job after publishing so the Pod mounts
+the completed directory.
 
 ```sh
 sh infrastructure/provision_bog84_density.sh "$archives" "$clp_core" /srv/bog-84-workload

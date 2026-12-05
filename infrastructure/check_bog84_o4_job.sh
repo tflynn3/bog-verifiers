@@ -95,6 +95,24 @@ if ! "$manifest" && ! {
     failed=1
 fi
 
+# An unrelated or dynamically provisioned Bound claim cannot supply the
+# worker-local scratch, tools and density subdirectories.
+if ! "$manifest" && ! "$standalone" && [ "$failed" -eq 0 ] && ! {
+    volume=$(printf '%s\n' "$claim" | jq -er '.spec.volumeName | select(length > 0)') &&
+    pv=$(kube get pv "$volume" -o json) &&
+    printf '%s\n' "$pv" | jq -e --arg ns "$namespace" '
+        .spec.local.path == "/srv/bog-84-workload" and
+        .spec.claimRef.namespace == $ns and .spec.claimRef.name == "bog-84-workload" and
+        any(.spec.nodeAffinity.required.nodeSelectorTerms[]?;
+            any(.matchExpressions[]?;
+                .key == "kubernetes.io/hostname" and .operator == "In" and
+                (.values | index("bog-linux-01")) != null))
+    ' >/dev/null
+}; then
+    echo "Claim $namespace/bog-84-workload must bind local storage at /srv/bog-84-workload on bog-linux-01" >&2
+    failed=1
+fi
+
 image=
 if ! "$standalone"; then
     if "$rollout"; then

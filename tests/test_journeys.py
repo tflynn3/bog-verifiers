@@ -327,7 +327,7 @@ class JourneysTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
         inputs = {"KSLIP_PARAM_MODE": "journeys",
-                  "KSLIP_PARAM_JOURNEYS": f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
+                  "KSLIP_PARAM_JOURNEYS": f"bog/8.4/O2/J1,{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
                   "KSLIP_PARAM_COMMIT": "1" * 40}
         container = {"name": "verify", "image": "example.invalid/pinned-verifier",
                      "env": [{"name": name, "value": value} for name, value in inputs.items()],
@@ -415,7 +415,8 @@ class JourneysTest(unittest.TestCase):
                                          (str(cpu_limit * 100000), cpu_limit)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
         density_mount, = (mount for mount in result["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
-        self.check_bog84_density_launch(job_env=job_env, bundle_subpath=density_mount["subPath"])
+        self.check_bog84_density_launch(job_env=job_env, bundle_subpath=density_mount["subPath"],
+                                        provision=True)
 
         result["volumeMounts"] = [mount for mount in result["volumeMounts"]
                                   if mount["mountPath"] != "/fixtures/density"]
@@ -525,7 +526,17 @@ class JourneysTest(unittest.TestCase):
                     ;;
                 *" get pvc "*)
                     [ "$KUBE_CLAIM" != absent ] || exit 1
-                    printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM"
+                    phase=$KUBE_CLAIM
+                    if [ "$phase" = wrong-volume ]; then phase=Bound; fi
+                    printf '{"status":{"phase":"%s"},"spec":{"volumeName":"workload"}}\\n' "$phase"
+                    ;;
+                *" get pv "*)
+                    if [ "$KUBE_CLAIM" = wrong-volume ]; then
+                        printf '%s' '{"spec":{"hostPath":{"path":"/tmp/empty"}}}'
+                    else
+                        printf '%s' \
+                        '{"spec":{"local":{"path":"/srv/bog-84-workload"},"claimRef":{"namespace":"kagent","name":"bog-84-workload"},"nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["bog-linux-01"]}]}]}}}}'
+                    fi
                     ;;
                 *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
             esac
@@ -540,6 +551,7 @@ class JourneysTest(unittest.TestCase):
             ("wrong-hostname-label", "Bound", digest, digest, 2, False),
             ("bog-linux-01", "absent", digest, digest, 2, False),
             ("bog-linux-01", "Pending", digest, digest, 2, False),
+            ("bog-linux-01", "wrong-volume", digest, digest, 2, False),
             ("bog-linux-01", "Bound", digest, "ghcr.io/kslip-dev/kslip:v0.3.1", 2, True),
             ("bog-linux-01", "Bound", digest, digest, 0, True),
         ):
@@ -552,9 +564,11 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, expected, proc.stderr)
                 trace = calls.read_text()
                 self.assertEqual("set image" in trace, sets_image, trace)
+                if claim == "wrong-volume":
+                    self.assertIn("must bind local storage", proc.stderr)
                 if sets_image:
                     self.assertIn(f"set image deployment/kslip-controller controller={digest}", trace)
-                    self.assertLess(trace.index("get pvc"), trace.index("set image"))
+                    self.assertLess(trace.index("get pv "), trace.index("set image"))
                     self.assertLess(trace.index("set image"), trace.index("rollout status"))
                     self.assertLess(trace.index("rollout status"), trace.index("get deployment"))
 
@@ -883,10 +897,11 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
         self.check_bog84_density_launch()
 
-    def check_bog84_density_launch(self, *, job_env=None, bundle_subpath="density"):
+    def check_bog84_density_launch(self, *, job_env=None, bundle_subpath="density", provision=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
-        bundle = Path(self.tmp.name) / bundle_subpath
+        base = Path(self.tmp.name)
+        bundle = base / ("fixture" if provision else bundle_subpath)
         bundle.mkdir()
         meta = bundle / "density.json"
         meta.write_text(json.dumps({"cold": 0, "hot": 1999743, "clp_version": "smoke"}))
@@ -901,6 +916,27 @@ class JourneysTest(unittest.TestCase):
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
             for path in (meta, prefix, prefix3, fixture)
         ))
+        if provision:
+            # Use the real publisher and checksum command with a tiny builder output.
+            infra = base / "infrastructure"
+            infra.mkdir()
+            publisher = shutil.copy2(ROOT / "infrastructure/provision_bog84_density.sh", infra)
+            (infra / "prepare_bog84_density.py").write_text("import sys\nprint(sys.argv[1])\n")
+            builder = base / "journeys/8.4/density_fixture.py"
+            builder.parent.mkdir()
+            builder.write_text("import shutil, sys\nshutil.copytree(sys.argv[1], sys.argv[2])\n")
+            mounted = base / bundle_subpath
+            mounted.mkdir()  # Kubernetes already created the missing subPath.
+            command = ["sh", str(publisher), str(bundle), "unused-clp", str(base)]
+            published = subprocess.run(command, cwd=base, capture_output=True, text=True, timeout=5)
+            self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+            retry = subprocess.run(command, cwd=base, capture_output=True, text=True, timeout=5)
+            self.assertEqual(retry.returncode, 2, retry.stdout + retry.stderr)
+            self.assertIn("already occupied", retry.stderr)
+            self.assertEqual(list(base.glob(".density.*")), [])
+            bundle = mounted
+            fixture = bundle / fixture.name
+            prefix3 = bundle / prefix3.name
         smoke = dedent("""
             from pathlib import Path
             import runpy
