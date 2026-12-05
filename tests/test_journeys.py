@@ -759,6 +759,11 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir="TMPDIR")
 
+    def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+        )
+
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False):
         directory = ROOT / "journeys"
@@ -869,8 +874,13 @@ class JourneysTest(unittest.TestCase):
                         return run(command, **kwargs)
                     return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
 
+                def filesystem(command, **kwargs):
+                    self.assertEqual(command[:5], ["findmnt", "-n", "-o", "FSTYPE", "--target"])
+                    qualified = Path(os.environ["EXPECTED_SCRATCH_ROOT"])
+                    return "ext4\n" if Path(command[-1]) == qualified else "overlay\n"
+
                 filesystem_probe = (nullcontext() if native else
-                                    patch.object(journeys.subprocess, "check_output", return_value="ext4"))
+                                    patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
                 with filesystem_probe, patch.dict(os.environ, env), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \

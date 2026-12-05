@@ -87,12 +87,14 @@ externally generated Jobs, apply the
 ### Bog 8.4 O4 benchmark Jobs
 
 Both O4 journeys need a four-CPU verifier Job on `bog-linux-01`. O4/J1
-requires writable ext4 scratch. On that worker, prepare
-`/srv/bog-84-workload/scratch` on ext4 for UID/GID 65532 and put the pinned
-ClickHouse 26.12.1.1370 executable at `/srv/bog-84-workload/tools/clickhouse`
-for O4/J2. Bind the [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml)
-in the destination namespace and make the pinned verifier image available on
-the worker.
+requires writable ext4 scratch. Run
+`sudo infrastructure/provision_bog84_o4.sh /path/to/clickhouse` on that worker
+with the Linux ClickHouse 26.12.1.1370 executable. The script creates private
+ext4 scratch for UID/GID 65532 and verifies the comparator under that identity
+before publishing it at `/srv/bog-84-workload/tools/clickhouse`. Register the
+worker with Kubernetes, bind the [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml)
+in the destination namespace, and make the pinned verifier image available
+on the worker.
 
 For a managed run, roll out the
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
