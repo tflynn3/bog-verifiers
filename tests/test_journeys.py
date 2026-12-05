@@ -791,6 +791,18 @@ class JourneysTest(unittest.TestCase):
         proc = subprocess.run(
             [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
         )
+        for image, commit in (("example.invalid/verifier:latest", inputs["KSLIP_PARAM_COMMIT"]),
+                              (container["image"], "main")):
+            unpinned = json.loads(json.dumps(manifest))
+            [verify_container] = unpinned["spec"]["template"]["spec"]["containers"]
+            verify_container["image"] = image
+            next(item for item in verify_container["env"] if item["name"] == "KSLIP_PARAM_COMMIT")["value"] = commit
+            source.write_text(json.dumps(unpinned))
+            rejected = subprocess.run([checker, "--prepare-o2", str(source)],
+                                      capture_output=True, text=True, timeout=5)
+            self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+            self.assertIn("O2 retry requires a digest-pinned verifier image and a full Bog commit SHA", rejected.stderr)
+        source.write_text(json.dumps(manifest))
         kubectl = source.parent / "kubectl"
         kubectl.write_text(dedent("""\
             #!/bin/sh
@@ -862,7 +874,8 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
         # Recover from the retained WorkflowRun after the source Job is collected.
-        params = {name.removeprefix("KSLIP_PARAM_").lower(): value for name, value in inputs.items()}
+        params = {name.removeprefix("KSLIP_PARAM_"): value for name, value in inputs.items()}
+        params["repository"] = params.pop("REPOSITORY")
         attempts = [{"outcome": "InfrastructureError"}]
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o2", "verify": {
@@ -879,6 +892,12 @@ class JourneysTest(unittest.TestCase):
         portable_command = [checker, "--prepare-o2-run", "kagent", "expired-o2", "o2"]
         portable = subprocess.run(portable_command, env=portable_env, check=True,
                                   capture_output=True, text=True, timeout=5)
+        params["journeys"] = journeys.BOG84_RAW_SEARCH
+        workflow_file.write_text(json.dumps(workflow))
+        ambiguous = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((ambiguous.returncode, ambiguous.stdout), (2, ""))
+        del params["journeys"]
+        workflow_file.write_text(json.dumps(workflow))
         retry = json.loads(portable.stdout)
         self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
         self.assertEqual(retry["spec"]["activeDeadlineSeconds"], 1800)

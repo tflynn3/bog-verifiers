@@ -94,6 +94,10 @@ journey_params='
         ("KSLIP_PARAM_" + $name) as $kslip |
         ("SLIPWAY_PARAM_" + $name) as $slipway |
         ($env | has($kslip) and has($slipway) | not) or $env[$kslip] == $env[$slipway];
+    def pinned_inputs($verify; $env):
+        ($verify.image // "" | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
+        (($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
+            | test("^[0-9a-f]{40}$"));
     def matching_verifier_aliases($env):
         all($env | keys[] | select(startswith("KSLIP_"));
             sub("^KSLIP_"; "SLIPWAY_") as $alias |
@@ -258,17 +262,19 @@ if [ -n "$prepare" ]; then
             .spec as $spec |
             ([.status.steps[] | select(.name == $step)] | if length == 1 then .[0].verification else null end) as $status |
             ([$spec.steps[] | select(.name == $step)] | if length == 1 then .[0] else null end) as $source |
-            $source.verify.params as $params |
+            ($source.verify.params // {} | to_entries) as $entries |
+            ($entries | map(.key |= ascii_upcase) | from_entries) as $params |
             $source.verify.timeoutSeconds as $timeout |
             if .kind == "WorkflowRun" and $spec.repositoryLease == null and
                ($source.inputsFrom // {} | length) == 0 and $source.verify.verifier == "bog-blackbox" and
                ($status.candidateCommit // "") == "" and
                ($status.attempts[-1].outcome == "InfrastructureError") and
                ($status.image // "" | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
-               ($params.repository // "" | length) > 0 and ($params.branch // "" | length) > 0 and
-               ($params.commit // "" | test("^[0-9a-f]{40}$")) and
+               ($params.REPOSITORY // "" | length) > 0 and ($params.BRANCH // "" | length) > 0 and
+               ($params.COMMIT // "" | test("^[0-9a-f]{40}$")) and
                ($timeout | type) == "number" and $timeout > 0 and
-               ($params | all(to_entries[]; (.key | test("^[a-z][a-z0-9_]*$")) and (.value | type) == "string"))
+               ($entries | all(.[]; (.key | test("^[A-Za-z][A-Za-z0-9_]*$")) and (.value | type) == "string")) and
+               ($entries | length) == ($params | length)
             then {
                 apiVersion: "batch/v1", kind: "Job",
                 metadata: {name: $meta.name, namespace: $meta.namespace},
@@ -278,7 +284,7 @@ if [ -n "$prepare" ]; then
                     containers: [{name: "verify", image: $status.image, imagePullPolicy: "IfNotPresent",
                         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
                         env: ($params | to_entries | map({
-                            name: ("KSLIP_PARAM_" + (.key | ascii_upcase)),
+                            name: ("KSLIP_PARAM_" + .key),
                             value: (.value | gsub("\\$"; "$$"))
                         }))}]
                 }}}
@@ -433,7 +439,7 @@ qualified_job() {
         local_intake($ids; $host) and $workdir != "" and $env.TMPDIR == "/bog-workload" and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
-        o2_retry($ids) and $workdir != ""
+        o2_retry($ids) and $workdir != "" and pinned_inputs($verify; $env)
      elif $prepare == "o4" then
         o4_retry($ids)
      else true end) and
@@ -454,9 +460,7 @@ qualified_job() {
         .mountPath == "/bog-workload" and .readOnly != true and .subPathExpr == null) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
     (if o4_selected($ids) then
-        ($verify.image | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
-        (($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
-            | test("^[0-9a-f]{40}$")) and
+        pinned_inputs($verify; $env) and
         param($env; "ARTIFACT_DIR") == "/bog-workload" and
         $env.TMPDIR == "/bog-workload" and
         (if $prepare == "o4" then matching_verifier_aliases($env) else true end)
@@ -491,6 +495,11 @@ if ! qualified_job "$job_spec"; then
         location=$job
     fi
     echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    if [ "$selection" = o2 ] && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+        .spec.template.spec.containers[] | select(.name == "verify") | select(pinned_inputs(.; params) | not)
+    ' >/dev/null; then
+        echo "O2 retry requires a digest-pinned verifier image and a full Bog commit SHA." >&2
+    fi
     if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
     ' >/dev/null; then
