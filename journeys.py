@@ -36,6 +36,7 @@ BOG83_EXT4_JOURNEYS = {bog83_j1.J3, "bog/8.3/O3/J1"}
 BOG83_HOST_PARAM = "SLIPWAY_PARAM_BOG83_HOST"
 BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
 BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
+BOG84_CAPTURE = "bog/8.4/O1/J1"
 BOG84_INTAKE = "bog/8.4/O1/J3"
 BOG84_O4_JOURNEYS = {"bog/8.4/O4/J1", "bog/8.4/O4/J2"}
 BOG84_RAW_SEARCH = "bog/8.4/O2/J2"
@@ -136,12 +137,16 @@ def bog83_ext4_workspace(work=None):
 def bog84_intake_root(configured, work, *, managed=False):
     """Select local intake scratch before launching the frozen ext4 benchmark."""
     root = Path(configured) if configured else BOG84_WORKLOAD_MOUNT
-    if configured or managed or root.exists():
-        roots = [root]
-    else:
-        roots = [Path(tempfile.gettempdir())]
-        if work is not None:
-            roots.insert(0, Path(work))
+    roots = [root]
+    if not configured and not root.exists():
+        if managed:
+            # Some runners supply qualified scratch as TMPDIR instead of the PVC path.
+            if scratch := os.environ.get("TMPDIR"):
+                roots.append(Path(scratch))
+        else:
+            if work is not None:
+                roots.append(Path(work))
+            roots.append(Path(tempfile.gettempdir()))
     checked = []
     for path in dict.fromkeys(roots):
         if not path.is_dir():
@@ -185,8 +190,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                       f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
         elif bog84_local_intake:
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
-                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or set {BOG84_WORKDIR_PARAM} "
-                      "to a writable ext4 directory")
+                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a writable ext4 "
+                      f"directory via {BOG84_WORKDIR_PARAM} or the managed runner's TMPDIR")
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:
@@ -206,6 +211,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             command.append(str(HERE / "infrastructure" / "bog83_j1.py"))
         if journey_id in JOURNAL_STAT_REPAIR:
             command.append(str(HERE / "journeys" / "repairs" / "journal_stat.py"))
+        if journey_id == BOG84_CAPTURE:
+            command.append(str(HERE / "journeys" / "repairs" / "bog84_allocation.py"))
         command.extend([str(script), "--bog", str(binary), "--workdir", tmp,
                         "--corpus", str(corpus), "--journey", journey_id])
         env = None

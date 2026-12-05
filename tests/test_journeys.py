@@ -68,6 +68,48 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
+        registry = journeys.load_registry(ROOT / "journeys")
+        smoke = dedent("""\
+            from contextlib import nullcontext
+            from pathlib import Path
+            import runpy
+            import subprocess
+            import sys
+            from unittest.mock import patch
+
+            error, wrapper, script, *args = sys.argv[1:]
+            sys.path.insert(0, str(Path(script).parent))
+            import archive
+
+            directory = Path(args[args.index('--workdir') + 1]) / 'data'
+            directory.mkdir()
+            command = ['du', '-s', '-B1', str(directory)]
+            failed = subprocess.CompletedProcess(command, 1, b'10 data',
+                f'du: cannot access {directory}/reclaimed: {error}'.encode())
+            complete = subprocess.CompletedProcess(command, 0, b'4096 data', b'')
+            with (patch.object(archive, 'installation', return_value=nullcontext()),
+                  patch.object(archive, 'ingest'), patch.object(archive, 'checkpoint'),
+                  patch.object(subprocess, 'run', side_effect=[failed, complete]) as du):
+                def query_page(*args, **kwargs):
+                    assert [call.args[0] for call in du.call_args_list] == [command, command]
+                    archive.expect(False, 'query after complete allocation sample', 'smoke boundary')
+
+                with patch.object(archive, 'query_page', side_effect=query_page):
+                    sys.argv = [wrapper, script, *args]
+                    runpy.run_path(wrapper, run_name='__main__')
+            """)
+        run = subprocess.run
+        for error, status, diagnostic in (
+            ("No such file or directory", "rejected", "query after complete allocation sample"),
+            ("Permission denied", "infra_error", "Permission denied"),
+        ):
+            with self.subTest(error=error), patch.object(journeys.subprocess, "run", side_effect=
+                    lambda command, **kwargs: run([*command[:2], "-c", smoke, error, *command[2:]], **kwargs)):
+                [result] = journeys.run_journeys([journeys.BOG84_CAPTURE], registry, self.binary, timeout=5)
+            self.assertEqual(result["status"], status, result)
+            self.assertIn(diagnostic, result["diagnostic"])
+
     @unittest.skipUnless(shutil.which("timeout"), "requires GNU timeout for verify.sh")
     def test_kslip_o2_job_inputs_reach_journeys_profile(self):
         base = Path(self.tmp.name)
@@ -396,15 +438,17 @@ class JourneysTest(unittest.TestCase):
             """)
         run = subprocess.run
         absent = work / "absent"
-        for run_uid, host, configured, mount, filesystem, root, expected in (
-            ("job", "", "", absent, "ext4", None, f"{absent} is missing"),
-            ("job", "", "", managed, "overlay", managed, f"{managed} is overlay"),
-            ("job", "", "", managed, "ext4", managed, "reached intake setup"),
-            ("job", "", str(cloud), absent, "ext4", cloud, "reached intake setup"),
-            ("", "", "", absent, "ext4", work, "reached intake setup"),
-            ("", "bog-linux-01", str(cloud), managed, "overlay", cloud, f"{cloud} is overlay"),
-            ("job", "gcp-us-central1", "", managed, "ext4", None, "requires the provisioned Local SSD workspace"),
-            ("job", "gcp-us-central1", str(cloud), managed, "xfs", cloud, "reached intake setup"),
+        for run_uid, host, configured, mount, filesystem, root, expected, tmpdir in (
+            ("job", "", "", absent, "ext4", None, f"{absent} is missing", ""),
+            ("job", "", "", absent, "ext4", managed, "reached intake setup", str(managed)),
+            ("job", "", "", absent, "overlay", managed, f"{managed} is overlay", str(managed)),
+            ("job", "", "", managed, "overlay", managed, f"{managed} is overlay", ""),
+            ("job", "", "", managed, "ext4", managed, "reached intake setup", ""),
+            ("job", "", str(cloud), absent, "ext4", cloud, "reached intake setup", ""),
+            ("", "", "", absent, "ext4", work, "reached intake setup", ""),
+            ("", "bog-linux-01", str(cloud), managed, "overlay", cloud, f"{cloud} is overlay", ""),
+            ("job", "gcp-us-central1", "", managed, "ext4", None, "requires the provisioned Local SSD workspace", ""),
+            ("job", "gcp-us-central1", str(cloud), managed, "xfs", cloud, "reached intake setup", ""),
         ):
             with self.subTest(run_uid=run_uid, host=host, configured=configured, mount=mount, filesystem=filesystem):
                 def start_child(command, **kwargs):
@@ -414,7 +458,7 @@ class JourneysTest(unittest.TestCase):
                         self.assertEqual(kwargs["env"]["SLIPWAY_PARAM_BOG84_WORKDIR"], kwargs["cwd"])
                     return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
 
-                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": "",
+                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": "", "TMPDIR": tmpdir,
                                              "SLIPWAY_RUN_UID": "",
                                              "KSLIP_RUN_UID": run_uid,
                                              "SLIPWAY_PARAM_BOG84_HOST": "",
@@ -433,7 +477,7 @@ class JourneysTest(unittest.TestCase):
                                                   text=True, timeout=3)
                 else:
                     probe.assert_not_called()
-                if filesystem == "overlay" or (run_uid and mount == absent and not configured):
+                if filesystem == "overlay" or (run_uid and mount == absent and not configured and not tmpdir):
                     child.assert_not_called()
                     self.assertIn("bog-84-workload claim", result["diagnostic"])
                     self.assertEqual(journeys.summarize([result])[0], 2)
