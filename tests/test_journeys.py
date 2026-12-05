@@ -1043,6 +1043,10 @@ class JourneysTest(unittest.TestCase):
         [result] = json.loads(patched.stdout)["spec"]["template"]["spec"]["containers"]
         self.assertEqual(result["image"], container["image"])
         self.assertTrue(all(item in result["env"] for item in container["env"]))
+        patched_env = {item["name"]: item["value"] for item in result["env"]}
+        for prefix in ("SLIPWAY_PARAM_", "KSLIP_PARAM_"):
+            self.assertEqual(patched_env[prefix + "BOG84_WORKDIR"], "/bog-workload")
+            self.assertEqual(patched_env[prefix + "BOG84_CLICKHOUSE"], "/bog-tools/clickhouse")
         self.assertNotIn("/fixtures/density", {mount["mountPath"] for mount in result["volumeMounts"]})
 
         base = Path(self.tmp.name)
@@ -1089,6 +1093,14 @@ class JourneysTest(unittest.TestCase):
         proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("lacks Bog 8.4 benchmark provisioning", proc.stderr)
+
+        overlay_tmp_job = json.loads(patched.stdout)
+        [verifier] = overlay_tmp_job["spec"]["template"]["spec"]["containers"]
+        next(item for item in verifier["env"] if item["name"] == "TMPDIR")["value"] = "/tmp"
+        job_spec.write_text(json.dumps(overlay_tmp_job))
+        proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("artifact_dir and TMPDIR set to /bog-workload", proc.stderr)
 
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env={
             item["name"]: item["value"] for item in result["env"]
@@ -1294,7 +1306,8 @@ class JourneysTest(unittest.TestCase):
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_o4_reaches_intake_and_raw_search_setup(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
-                                       selected_ids=sorted(journeys.BOG84_O4_JOURNEYS))
+                                       selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                                       job_env={"BOG84_O4_WORKLOAD": ""}, standard_mount=True)
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux runner with four CPUs")
@@ -1356,8 +1369,16 @@ class JourneysTest(unittest.TestCase):
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
         )
 
+    def test_bog84_o4_uses_standard_workload_mount_without_aliases(self):
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+            job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
+            standard_mount=True,
+        )
+
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
-                                   managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False):
+                                   managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
+                                   standard_mount=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -1480,7 +1501,7 @@ class JourneysTest(unittest.TestCase):
                 filesystem_probe = (nullcontext() if native else
                                     patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
                 with filesystem_probe, patch.dict(os.environ, env), \
-                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload / "absent"), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload if standard_mount else workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \

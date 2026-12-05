@@ -441,9 +441,8 @@ qualified_job() {
         (($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
             | test("^[0-9a-f]{40}$")) and
         param($env; "ARTIFACT_DIR") == "/bog-workload" and
-        (if $prepare == "o4" then
-            $env.TMPDIR == "/bog-workload" and matching_o4_aliases($env)
-         else true end)
+        $env.TMPDIR == "/bog-workload" and
+        (if $prepare == "o4" then matching_o4_aliases($env) else true end)
      else true end) and
     (if workload_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if o2_retry($ids) then matching_aliases($env; "BOG84_WORKDIR") else true end) and
@@ -477,7 +476,7 @@ if ! qualified_job "$job_spec"; then
     if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
     ' >/dev/null; then
-        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir=/bog-workload. Standalone retries require TMPDIR=/bog-workload and matching verifier aliases." >&2
+        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir and TMPDIR set to /bog-workload. Standalone retries require matching verifier aliases." >&2
     fi
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec as $pod |
@@ -604,6 +603,11 @@ try:
     cpus()
 except (OSError, RuntimeError, ValueError) as exc:
     errors.append(str(exc))
+try:
+    with bog84_intake_workspace() as work:
+        print(f"Verifier UID 65532 can create a private workspace on ext4 at {os.path.dirname(work)}")
+except (OSError, ValueError) as exc:
+    errors.append(str(exc))
 if BOG84_DENSITY in ids:
     try:
         root = bog84_density_bundle(os.environ)
@@ -613,8 +617,6 @@ if BOG84_DENSITY in ids:
         errors.append(f"O2/J3 density bundle: {exc}")
 if errors:
     sys.exit("\n".join(errors))
-with bog84_intake_workspace() as work:
-    print(f"Verifier UID 65532 can create a private workspace on ext4 at {os.path.dirname(work)}")
 if BOG84_INTAKE in ids:
     bundled("bog-v8.3.0")
     tool("sqlite3")

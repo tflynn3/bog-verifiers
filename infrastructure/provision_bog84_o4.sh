@@ -7,7 +7,7 @@ fail() {
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
+[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o4|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 [ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
 root=/srv/bog-84-workload
@@ -47,14 +47,14 @@ case "$1" in
     printf 'Verified ext4 scratch for UID 65532 at %s\n' "$root/scratch"
     exit 0
     ;;
---check-o2|--check-o2-j2|--check-o2-j3)
+--check-o4|--check-o2|--check-o2-j2|--check-o2-j3)
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     failed=0
     (require_ext4 "$root/scratch"; check_scratch) || failed=2
     if [ "$1" != --check-o2-j3 ]; then
         (check_clickhouse "$root/tools/clickhouse") || failed=2
     fi
-    if [ "$1" != --check-o2-j2 ]; then
+    if [ "$1" != --check-o2-j2 ] && [ "$1" != --check-o4 ]; then
         sh "$infra/provision_bog84_density.sh" --check "$root" || failed=2
     fi
     [ "$failed" -eq 0 ] || exit "$failed"

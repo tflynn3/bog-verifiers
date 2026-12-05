@@ -210,7 +210,8 @@ ext4 scratch for UID/GID 65532 and verifies the comparator under that identity
 before publishing it at `/srv/bog-84-workload/tools/clickhouse`. Register the
 worker with Kubernetes, bind the [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml)
 in the destination namespace, and make the pinned verifier image available
-on the worker.
+on the worker. Recheck the scratch and comparator as UID 65532 with
+`sudo infrastructure/provision_bog84_o4.sh --check-o4` before retrying.
 
 For a managed run, roll out the
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)

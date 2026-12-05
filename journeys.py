@@ -185,6 +185,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
+    if journey_id == "bog/8.4/O4/J2" and not bog84_root and BOG84_WORKLOAD_MOUNT.is_dir():
+        # Use the workload volume when the launcher mounts it without an alias.
+        bog84_root = BOG84_WORKLOAD_MOUNT
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     extra = {"host": host} if observed else {}
     try:

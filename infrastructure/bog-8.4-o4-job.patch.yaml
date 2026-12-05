@@ -27,11 +27,17 @@ spec:
               value: /bog-workload
             - name: TMPDIR
               value: /bog-workload
+            - name: SLIPWAY_PARAM_BOG84_WORKDIR
+              value: /bog-workload
+            - name: KSLIP_PARAM_BOG84_WORKDIR
+              value: /bog-workload
             - name: SLIPWAY_PARAM_ARTIFACT_DIR
               value: /bog-workload
             - name: KSLIP_PARAM_ARTIFACT_DIR
               value: /bog-workload
             - name: SLIPWAY_PARAM_BOG84_CLICKHOUSE
+              value: /bog-tools/clickhouse
+            - name: KSLIP_PARAM_BOG84_CLICKHOUSE
               value: /bog-tools/clickhouse
           volumeMounts:
             - name: bog-84-workload
