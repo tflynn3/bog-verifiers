@@ -198,8 +198,12 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             return result
         diagnostic = f"journey harness exited {proc.returncode}: {message}"
         if journey_id in BOG84_O4_JOURNEYS and BOG84_O4_CPU_ERROR in message:
-            diagnostic += ("; managed O4 Jobs need a four-CPU request and limit from the "
-                           "patched kslip controller and four CPUs in the verifier's affinity")
+            if "affinity exposes" in message:
+                diagnostic += ("; check the worker's CPU Manager assignment and the verifier's cpuset "
+                               "for four usable CPUs")
+            else:
+                diagnostic += ("; check the new Job's four-CPU request and limit and the rollout of "
+                               "the patched kslip controller")
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
                 "diagnostic": diagnostic, **extra}
 

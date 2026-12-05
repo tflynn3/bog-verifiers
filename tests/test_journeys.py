@@ -75,7 +75,7 @@ class JourneysTest(unittest.TestCase):
             import sys
             from unittest.mock import Mock, patch
 
-            limit, script, *args = sys.argv[1:]
+            limit, affinity_count, script, *args = sys.argv[1:]
             work = Path(args[args.index("--workdir") + 1])
             assert work.parent == Path(os.environ["BOG84_O4_WORKLOAD"])
             assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
@@ -85,9 +85,10 @@ class JourneysTest(unittest.TestCase):
             quota = Mock()
             quota.exists.return_value = True
             quota.read_text.return_value = f"{limit} 100000"
+            allowed = [2, 4, 6, 8, 10][:int(affinity_count)]
             sys.argv = [script, *args]
             with patch.object(bench, "Path", return_value=quota), \
-                 patch.object(os, "sched_getaffinity", return_value=set(range(4)), create=True), \
+                 patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True), \
                  patch.object(os, "sched_setaffinity", create=True) as affinity, \
                  patch.object(bench, "FIXTURES", Path(work) / "unavailable"), \
                  patch.object(bench, "shell", return_value=b"ext4"), \
@@ -96,8 +97,8 @@ class JourneysTest(unittest.TestCase):
                 try:
                     runpy.run_path(script, run_name="__main__")
                 except SystemExit:
-                    if limit == "400000":
-                        affinity.assert_called_once_with(0, [0, 1, 2, 3])
+                    if limit == "400000" and len(allowed) >= 4:
+                        affinity.assert_called_once_with(0, [2, 4, 6, 8])
                         assert os.environ["GOMAXPROCS"] == "4"
                     else:
                         affinity.assert_not_called()
@@ -108,10 +109,10 @@ class JourneysTest(unittest.TestCase):
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()
         ids = [f"bog/8.4/O4/{suffix}" for suffix in outcomes]
-        for limit in ("100000", "400000"):
-            with self.subTest(quota=limit):
+        for limit, affinity_count in (("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)):
+            with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
-                    return run([*command[:2], "-c", smoke, limit, *command[2:]], **kwargs)
+                    return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
 
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
@@ -127,6 +128,9 @@ class JourneysTest(unittest.TestCase):
                     if limit == "100000":
                         self.assertIn("cgroup CPU quota is 100000/100000", diagnostic)
                         self.assertIn("patched kslip controller", diagnostic)
+                    elif affinity_count < 4:
+                        self.assertIn("affinity exposes 3", diagnostic)
+                        self.assertIn("CPU Manager assignment", diagnostic)
                     else:
                         self.assertIn(expected, diagnostic)
                         self.assertNotIn("patched kslip controller", diagnostic)

@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,57 @@
+@@ -423,7 +423,66 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -42,6 +42,15 @@
 +	container := &pod.Containers[0]
 +	container.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
 +	container.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("4")
++	// Static CPU Manager assigns exclusive CPUs to Guaranteed containers
++	// with integer CPU requests. Keep the existing memory limit and match it
++	// in the request, including for the optional source fetch init container.
++	container.Resources.Requests[corev1.ResourceMemory] = container.Resources.Limits[corev1.ResourceMemory]
++	for i := range pod.InitContainers {
++		init := &pod.InitContainers[i]
++		init.Resources.Requests[corev1.ResourceCPU] = init.Resources.Limits[corev1.ResourceCPU]
++		init.Resources.Requests[corev1.ResourceMemory] = init.Resources.Limits[corev1.ResourceMemory]
++	}
 +	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +		Name: "bog-84-workload", SubPath: "scratch", MountPath: "/bog-workload",
 +	})
@@ -65,11 +74,13 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,106 @@
 +package workflow
 +
 +import (
 +	"testing"
++
++	corev1 "k8s.io/api/core/v1"
 +
 +	"sigs.k8s.io/controller-runtime/pkg/client"
 +
@@ -101,12 +112,13 @@
 +				t.Fatalf("unexpected verifier resources or mounts: %+v", container)
 +			}
 +			if tc.wantMounts == 0 {
-+				if request != 100 || len(pod.Volumes) != 0 {
++				if request != 100 || container.Resources.Requests.Memory().Value() != 64<<20 || len(pod.Volumes) != 0 {
 +					t.Fatalf("unrelated Job received benchmark resources: %+v", pod)
 +				}
 +				return
 +			}
-+			if request != tc.wantCPU || *pod.SecurityContext.RunAsUser != 65532 ||
++			if request != tc.wantCPU || container.Resources.Requests.Memory().Value() != 1<<30 ||
++				container.Resources.Limits.Memory().Value() != 1<<30 || *pod.SecurityContext.RunAsUser != 65532 ||
 +				pod.NodeSelector["kubernetes.io/hostname"] != "bog-linux-01" ||
 +				len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim.ClaimName != "bog-84-workload" {
 +				t.Fatalf("incorrect benchmark Job: %+v", pod)
@@ -137,5 +149,35 @@
 +				t.Fatalf("incorrect comparator parameter: %+v", envValues)
 +			}
 +		})
++	}
++}
++
++func TestBog84O4VerifierJobWithSourceFetch(t *testing.T) {
++	state := runState{Reconciler: &Reconciler{
++		VerifierPods: VerifierPodOptions{SourceURL: "https://example.com"},
++	}, run: newVerifiedWorkflow("https://example.com/bog")}
++	step := v1.WorkflowStep{
++		Verify: &v1.WorkflowVerifyStep{
++			Verifier: "bog-blackbox",
++			Params:   map[string]string{"mode": "journeys", "journeys": "bog/8.4/O1/J1"},
++		},
++	}
++	// Resolved parameters, rather than the raw step parameters, select O4.
++	params := map[string]string{"mode": "journeys", "journeys": "bog/8.4/O4/J2"}
++	evidence := &v1.WorkflowVerification{CandidateCommit: "candidate"}
++	pod := state.verifierJob(step, evidence, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
++	if len(pod.InitContainers) != 1 {
++		t.Fatalf("expected a source fetch init container, got %d", len(pod.InitContainers))
++	}
++	for _, container := range append(pod.Containers, pod.InitContainers...) {
++		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
++			request, limit := container.Resources.Requests[name], container.Resources.Limits[name]
++			if request.IsZero() || !request.Equal(limit) {
++				t.Fatalf("%s has unequal or missing %s request and limit: %+v", container.Name, name, container.Resources)
++			}
++		}
++	}
++	if cpu := pod.Containers[0].Resources.Requests.Cpu().MilliValue(); cpu != 4000 {
++		t.Fatalf("expected 4000m CPU for verifier, got %dm", cpu)
 +	}
 +}
