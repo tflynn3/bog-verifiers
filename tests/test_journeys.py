@@ -69,9 +69,12 @@ class JourneysTest(unittest.TestCase):
 
     def test_bog84_o1_intake_workspace_qualification(self):
         registry = journeys.load_registry(ROOT / "journeys")
-        managed = Path(self.tmp.name) / "managed"
+        base = Path(self.tmp.name).resolve()
+        managed = base / "managed"
         managed.mkdir()
-        cloud = Path(self.tmp.name) / "local-ssd"
+        work = base / "work"
+        work.mkdir()
+        cloud = base / "local-ssd"
         cloud.mkdir()
         smoke = dedent("""
             import runpy
@@ -92,24 +95,52 @@ class JourneysTest(unittest.TestCase):
                 runpy.run_path(script, run_name="__main__")
             """)
         run = subprocess.run
-        for host, configured, filesystem, expected in (
-            ("bog-linux-01", "", "overlay", "bog-linux-01 requires ext4 workspace"),
-            ("gcp-us-central1", "", "ext4", "gcp-us-central1 requires the provisioned Local SSD workspace"),
-            ("gcp-us-central1", str(cloud), "xfs", "reached intake setup"),
+        for host, configured, mount, filesystem, root, expected in (
+            ("bog-linux-01", "", managed, "overlay", managed, f"{managed} is overlay"),
+            ("bog-linux-01", "", managed, "ext4", managed, "reached intake setup"),
+            ("bog-linux-01", "", work / "absent", "ext4", work, "reached intake setup"),
+            ("bog-linux-01", str(cloud), managed, "overlay", cloud, f"{cloud} is overlay"),
+            ("gcp-us-central1", "", managed, "ext4", None, "requires the provisioned Local SSD workspace"),
+            ("gcp-us-central1", str(cloud), managed, "xfs", cloud, "reached intake setup"),
         ):
-            with self.subTest(host=host, configured=configured, filesystem=filesystem):
+            with self.subTest(host=host, configured=configured, mount=mount, filesystem=filesystem):
                 def start_child(command, **kwargs):
-                    if configured:
-                        self.assertEqual(Path(kwargs["cwd"]).parent, cloud)
+                    if root:
+                        self.assertEqual(Path(kwargs["cwd"]).parent, root)
+                        self.assertEqual(kwargs["env"]["SLIPWAY_PARAM_BOG84_WORKDIR"], kwargs["cwd"])
                     return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
 
-                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(managed),
+                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": "",
                                              "SLIPWAY_PARAM_BOG84_HOST": host,
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": configured}), \
-                     patch.object(journeys.subprocess, "run", side_effect=start_child):
-                    [result] = journeys.run_journeys([journeys.BOG84_INTAKE], registry, self.binary, timeout=3)
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
+                     patch.object(journeys.subprocess, "check_output", return_value=filesystem) as probe, \
+                     patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
+                    [result] = journeys.run_journeys([journeys.BOG84_INTAKE], registry, self.binary,
+                                                     timeout=3, work=work)
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
+                if host == "bog-linux-01":
+                    probe.assert_called_once_with(["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)],
+                                                  text=True, timeout=3)
+                else:
+                    probe.assert_not_called()
+                if filesystem == "overlay":
+                    child.assert_not_called()
+                    self.assertIn("bog-84-workload claim", result["diagnostic"])
+                    self.assertEqual(journeys.summarize([result])[0], 2)
+                else:
+                    child.assert_called_once()
+
+    def test_bog84_o1_intake_can_use_ext4_tmpdir_when_work_is_overlay(self):
+        base = Path(self.tmp.name).resolve()
+        work = base / "work"
+        work.mkdir()
+        with patch.object(journeys, "BOG84_WORKLOAD_MOUNT", base / "absent"), \
+             patch.object(journeys.tempfile, "gettempdir", return_value=str(base)), \
+             patch.object(journeys.subprocess, "check_output", side_effect=["overlay", "ext4"]) as probe:
+            self.assertEqual(journeys.bog84_intake_root(None, work), base)
+        self.assertEqual([call.args[0][-1] for call in probe.call_args_list], [str(work), str(base)])
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
@@ -186,15 +217,19 @@ class JourneysTest(unittest.TestCase):
                     "O4/J1": "O4/J1 reached mixed Loghub intake setup",
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
-        workload = Path(self.tmp.name) / "workload"
+        workload = Path(self.tmp.name).resolve() / "workload"
         workload.mkdir()
         ids = [f"bog/8.4/{suffix}" for suffix in outcomes]
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
+                    if command[0] != sys.executable:
+                        return run(command, **kwargs)
                     return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
 
-                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
+                filesystem_probe = (nullcontext() if native else
+                                    patch.object(journeys.subprocess, "check_output", return_value="ext4"))
+                with filesystem_probe, patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
                                              "SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": "",
                                              "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",

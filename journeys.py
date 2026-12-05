@@ -44,6 +44,7 @@ BOG84_BENCHMARKS = BOG84_O4_JOURNEYS | {BOG84_INTAKE, BOG84_RAW_SEARCH, BOG84_DE
 BOG84_HOST_PARAM = "SLIPWAY_PARAM_BOG84_HOST"
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
+BOG84_WORKLOAD_MOUNT = Path("/bog-workload")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
@@ -128,6 +129,27 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
+def bog84_intake_root(configured, work):
+    """Select local intake scratch before launching the frozen ext4 benchmark."""
+    root = Path(configured) if configured else BOG84_WORKLOAD_MOUNT
+    if configured or root.exists():
+        roots = [root]
+    else:
+        roots = [Path(tempfile.gettempdir())]
+        if work is not None:
+            roots.insert(0, Path(work))
+    checked = []
+    for path in dict.fromkeys(roots):
+        candidate = path.resolve(strict=True)
+        filesystem = subprocess.check_output(
+            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(candidate)], text=True, timeout=3,
+        ).strip()
+        if filesystem == "ext4":
+            return candidate
+        checked.append(f"{candidate} is {filesystem}")
+    raise ValueError("bog-linux-01 requires ext4 workspace: " + ", ".join(checked))
+
+
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     host = os.environ.get(BOG83_HOST_PARAM) or "bog-linux-01"
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
@@ -140,15 +162,23 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or None
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
+    bog84_local_intake = journey_id == BOG84_INTAKE and bog84_local
     extra = {"host": host} if observed else {}
     try:
+        if bog84_local_intake:
+            bog84_root = bog84_intake_root(bog84_root, work)
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
                      tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
-                  f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
-                  f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount"
-                  if local_ext4 else "")
+        detail = ""
+        if local_ext4:
+            detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
+                      f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
+                      f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
+        elif bog84_local_intake:
+            detail = (f"; check the patched controller and bog-84-workload claim mounted at "
+                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or set {BOG84_WORKDIR_PARAM} "
+                      "to a writable ext4 directory")
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:
