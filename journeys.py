@@ -46,6 +46,7 @@ BOG84_HOST_PARAM = "SLIPWAY_PARAM_BOG84_HOST"
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 BOG84_WORKLOAD_MOUNT = Path("/bog-workload")
+BOG84_DEFAULT_TMP = Path("/tmp")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
@@ -144,17 +145,15 @@ def bog84_intake_workspace(work=None):
         if mount := os.environ.get(BOG84_O4_WORKLOAD_ENV):
             roots.append(Path(mount))
         roots.append(BOG84_WORKLOAD_MOUNT)
-        managed = os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
-        if managed:
-            # Probe each provisioned temp path even if an earlier one is writable overlay.
-            roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "TMP", "TEMP") if os.environ.get(name))
+        # Python only returns the first usable temp path, which can be on overlay.
+        roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "TMP", "TEMP") if os.environ.get(name))
         if work is not None:
             roots.append(Path(work))
-        if not managed:
-            roots.append(Path(tempfile.gettempdir()))
         artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
         if artifact_dir:
             roots.append(Path(artifact_dir))
+        # Probe Linux's default independently of any overlay TMPDIR.
+        roots.append(BOG84_DEFAULT_TMP)
     checked = []
     for path in dict.fromkeys(roots):
         try:
@@ -245,6 +244,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
         if bog84_root or bog84_local_intake or bog84_o4_search:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
+        if bog84_local_intake:
+            env["TMPDIR"] = tmp
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):

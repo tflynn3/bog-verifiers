@@ -1319,6 +1319,7 @@ class JourneysTest(unittest.TestCase):
                                              "KSLIP_PARAM_BOG84_HOST": host,
                                              "KSLIP_PARAM_BOG84_WORKDIR": configured}), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
+                     patch.object(journeys, "BOG84_DEFAULT_TMP", absent), \
                      patch.object(journeys.subprocess, "check_output", return_value=filesystem) as probe, \
                      patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
                     [result] = journeys.run_journeys([journeys.BOG84_INTAKE], registry, self.binary,
@@ -1336,13 +1337,13 @@ class JourneysTest(unittest.TestCase):
                 else:
                     child.assert_called_once()
 
-    def test_bog84_o1_intake_can_use_ext4_tmpdir_when_work_is_overlay(self):
+    def test_bog84_o1_intake_can_use_default_ext4_tmp_when_managed_temp_is_overlay(self):
         base = Path(self.tmp.name).resolve()
         work = base / "work"
         work.mkdir()
-        with patch.dict(os.environ, {}, clear=True), \
+        with patch.dict(os.environ, {"KSLIP_RUN_UID": "benchmark-job", "TMPDIR": str(work)}, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", base / "absent"), \
-             patch.object(journeys.tempfile, "gettempdir", return_value=str(base)), \
+             patch.object(journeys, "BOG84_DEFAULT_TMP", base), \
              patch.object(journeys.subprocess, "check_output", side_effect=["overlay", "ext4"]) as probe:
             with journeys.bog84_intake_workspace(work) as scratch:
                 self.assertEqual(Path(scratch).parent, base)
@@ -1405,6 +1406,11 @@ class JourneysTest(unittest.TestCase):
 
     def test_bog84_o1_j3_reaches_intake_with_managed_tmp(self):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       managed_tmpdir="TMP")
+
+    def test_bog84_o1_j3_reaches_intake_with_unmanaged_tmp(self):
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env={"KSLIP_RUN_UID": "", "SLIPWAY_RUN_UID": ""},
                                        managed_tmpdir="TMP")
 
     def test_bog84_local_intake_uses_ext4_artifact_mount_when_workload_mount_is_missing(self):
@@ -1474,6 +1480,7 @@ class JourneysTest(unittest.TestCase):
             from pathlib import Path
             import runpy
             import sys
+            import tempfile
             from unittest.mock import Mock, patch
 
             limit, affinity_count, script, *args = sys.argv[1:]
@@ -1489,6 +1496,7 @@ class JourneysTest(unittest.TestCase):
                 if journey == "bog/8.4/O1/J3":
                     assert date == "dec03"
                     assert list(work.glob("intake-*")), "O1/J3 did not create its replay directory"
+                    assert Path(os.environ["TMPDIR"]) == work == Path(tempfile.gettempdir())
                     raise RuntimeError("O1/J3 reached mixed Loghub intake setup")
                 if journey == "bog/8.4/O2/J2":
                     assert date == "default"
@@ -1867,6 +1875,8 @@ class JourneysTest(unittest.TestCase):
         ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
         missing = str(Path(self.tmp.name) / "missing-workload")
         with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": missing, "KSLIP_RUN_UID": "benchmark-job"}, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", Path(missing)), \
+             patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
              patch.object(journeys.subprocess, "run") as child:
             results = journeys.run_journeys(ids, registry, self.binary, directory=directory, timeout=5)
         child.assert_not_called()
