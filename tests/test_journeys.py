@@ -65,7 +65,8 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(bad, ["bog/O1/J1"])
 
     def test_bog84_o4_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
-        registry = journeys.load_registry(ROOT / "journeys")
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
         # Stop at a missing dependency to exercise startup without replaying a benchmark.
         smoke = dedent("""
             import os
@@ -74,14 +75,15 @@ class JourneysTest(unittest.TestCase):
             import sys
             from unittest.mock import Mock, patch
 
-            script, limit, work = sys.argv[1:]
+            limit, script, *args = sys.argv[1:]
+            work = args[args.index("--workdir") + 1]
             sys.path.insert(0, str(Path(script).parent))
             import bench
 
             quota = Mock()
             quota.exists.return_value = True
             quota.read_text.return_value = f"{limit} 100000"
-            sys.argv = [script, "--bog", "/unused", "--workdir", work]
+            sys.argv = [script, *args]
             with patch.object(bench, "Path", return_value=quota), \
                  patch.object(os, "sched_getaffinity", return_value=set(range(4)), create=True), \
                  patch.object(os, "sched_setaffinity", create=True) as affinity, \
@@ -101,15 +103,21 @@ class JourneysTest(unittest.TestCase):
                     raise
             """)
         outcomes = {"J1": "FileNotFoundError", "J2": "missing smoke baseline"}
+        run = subprocess.run
         for suffix, expected in outcomes.items():
-            path = ROOT / "journeys" / registry[f"bog/8.4/O4/{suffix}"]
+            journey_id = f"bog/8.4/O4/{suffix}"
             for limit, diagnostic in (("100000", "cgroup CPU quota is 100000/100000"),
                                       ("400000", expected)):
-                with self.subTest(journey=suffix, quota=limit), tempfile.TemporaryDirectory() as work:
-                    proc = subprocess.run([sys.executable, "-B", "-c", smoke, str(path), limit, work],
-                                          capture_output=True, text=True, timeout=5)
-                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-                    self.assertIn(diagnostic, proc.stdout)
+                def start_child(command, **kwargs):
+                    return run([*command[:2], "-c", smoke, limit, *command[2:]], **kwargs)
+
+                with self.subTest(journey=suffix, quota=limit), patch.object(
+                        journeys.subprocess, "run", side_effect=start_child):
+                    results = journeys.run_journeys([journey_id], registry, self.binary,
+                                                   directory=directory, timeout=5)
+                    self.assertEqual(results[0]["status"], "infra_error", results)
+                    self.assertIn("journey harness exited 2: harness error: ", results[0]["diagnostic"])
+                    self.assertIn(diagnostic, results[0]["diagnostic"])
 
     def test_pass_fail_and_harness_errors_are_distinguished(self):
         results = {r["name"]: r for r in self.run_ids(

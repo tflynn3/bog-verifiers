@@ -1,0 +1,120 @@
+--- a/internal/workflow/verify.go
++++ b/internal/workflow/verify.go
+@@ -423,7 +423,46 @@
+-		},
+-	}
+-	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
+-	return job
++		},
++	}
++	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
++	provisionBog84O4(stepSpec.Verify.Verifier, params, &job.Spec.Template.Spec)
++	return job
++}
++
++func provisionBog84O4(verifier string, params map[string]string, pod *corev1.PodSpec) {
++	if verifier != "bog-blackbox" || params["mode"] != "journeys" {
++		return
++	}
++	var benchmark, clickhouse bool
++	for id := range strings.SplitSeq(params["journeys"], ",") {
++		switch strings.TrimSpace(id) {
++		case "bog/8.4/O4/J1":
++			benchmark = true
++		case "bog/8.4/O4/J2":
++			benchmark, clickhouse = true, true
++		}
++	}
++	if !benchmark {
++		return
++	}
++
++	pod.Volumes = append(pod.Volumes, corev1.Volume{
++		Name: "bog-84-workload",
++		VolumeSource: corev1.VolumeSource{
++			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "bog-84-workload"},
++		},
++	})
++	container := &pod.Containers[0]
++	container.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
++	container.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("4")
++	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
++		Name: "bog-84-workload", SubPath: "scratch", MountPath: "/bog-workload",
++	})
++	// The runner creates private per-journey directories under TMPDIR.
++	container.Env = append(container.Env, corev1.EnvVar{Name: "TMPDIR", Value: "/bog-workload"})
++	if clickhouse && params["bog84_clickhouse"] == "" {
++		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
++			Name: "bog-84-workload", SubPath: "tools/clickhouse", MountPath: "/usr/local/bin/clickhouse", ReadOnly: true,
++		})
++	}
+ }
+-
++
+ func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
+--- /dev/null
++++ b/internal/workflow/bog84_job_test.go
+@@ -0,0 +1,63 @@
++package workflow
++
++import (
++	"testing"
++
++	"sigs.k8s.io/controller-runtime/pkg/client"
++
++	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
++)
++
++func TestBog84O4VerifierJob(t *testing.T) {
++	for _, tc := range []struct {
++		name, verifier, mode, ids, tool string
++		wantCPU, wantMounts             int64
++	}{
++		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", 4000, 1},
++		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", 4000, 2},
++		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", 4000, 2},
++		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", 4000, 1},
++		{"other journey", "bog-blackbox", "journeys", "bog/8.4/O4/J20", "", 1000, 0},
++		{"PR", "bog-blackbox", "post-land", "bog/8.4/O4/J1", "", 1000, 0},
++		{"other verifier", "other", "journeys", "bog/8.4/O4/J1", "", 1000, 0},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			state := runState{Reconciler: &Reconciler{}, run: newVerifiedWorkflow("https://example.com/bog")}
++			step := v1.WorkflowStep{Verify: &v1.WorkflowVerifyStep{Verifier: tc.verifier}}
++			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool}
++			pod := state.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
++			container := pod.Containers[0]
++			request := container.Resources.Requests.Cpu().MilliValue()
++			limit := container.Resources.Limits.Cpu().MilliValue()
++			if limit != tc.wantCPU || int64(len(container.VolumeMounts)) != tc.wantMounts {
++				t.Fatalf("unexpected verifier resources or mounts: %+v", container)
++			}
++			if tc.wantMounts == 0 {
++				if request != 100 || len(pod.Volumes) != 0 {
++					t.Fatalf("unrelated Job received benchmark resources: %+v", pod)
++				}
++				return
++			}
++			if request != tc.wantCPU || *pod.SecurityContext.RunAsUser != 65532 ||
++				len(pod.Volumes) != 1 || pod.Volumes[0].PersistentVolumeClaim.ClaimName != "bog-84-workload" {
++				t.Fatalf("incorrect benchmark Job: %+v", pod)
++			}
++			scratch := container.VolumeMounts[0]
++			if scratch.SubPath != "scratch" || scratch.MountPath != "/bog-workload" || scratch.ReadOnly {
++				t.Fatalf("incorrect scratch mount: %+v", scratch)
++			}
++			if tc.wantMounts == 2 {
++				tool := container.VolumeMounts[1]
++				if tool.SubPath != "tools/clickhouse" || tool.MountPath != "/usr/local/bin/clickhouse" || !tool.ReadOnly {
++					t.Fatalf("incorrect comparator mount: %+v", tool)
++				}
++			}
++			for _, env := range container.Env {
++				if env.Name == "TMPDIR" && env.Value == scratch.MountPath {
++					return
++				}
++			}
++			t.Fatal("missing benchmark TMPDIR")
++		})
++	}
++}
