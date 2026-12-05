@@ -769,6 +769,7 @@ class JourneysTest(unittest.TestCase):
             "spec": {"selector": {"matchLabels": labels},
                      "template": {"metadata": {"labels": labels},
                                   "spec": {"containers": [container], "initContainers": [init],
+                                           "nodeName": "source-cluster-worker",
                                            "restartPolicy": "Never"}}},
             "status": {"failed": 1},
         }
@@ -832,6 +833,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(result["imagePullPolicy"], "Never")
         self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532})
         self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
+        self.assertNotIn("nodeName", pod)
         self.assertEqual(result["resources"],
                          {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
         self.assertEqual(pod["volumes"], [
@@ -903,6 +905,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["spec"], pod_spec)
         for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
                                        ("density", "O2/J3 requires the density bundle"),
+                                       ("node binding", "lacks Bog 8.4 benchmark provisioning"),
                                        ("image", "O2 retry Job admission must preserve"),
                                        ("branch", "O2 retry Job admission must preserve"),
                                        ("journey selection", "O2 retry Job admission must preserve")):
@@ -916,6 +919,8 @@ class JourneysTest(unittest.TestCase):
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
+                elif regression == "node binding":
+                    admitted["spec"]["template"]["spec"]["nodeName"] = "source-cluster-worker"
                 elif regression == "image":
                     verify_container["image"] = mirror[:-1] + "b"
                 elif regression == "branch":
@@ -930,7 +935,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(diagnostic, blocked.stderr)
         admitted_file.write_text(json.dumps(retry))
-        for regression in ("cpu", "density", "density path", "clickhouse alias", "scratch alias",
+        for regression in ("cpu", "density", "node binding", "density path", "clickhouse alias", "scratch alias",
                            "journey selection", "direct journey selection", "direct candidate lease"):
             with self.subTest(pod_admission_regression=regression):
                 admitted = json.loads(json.dumps(pod_spec))
@@ -942,6 +947,8 @@ class JourneysTest(unittest.TestCase):
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
+                elif regression == "node binding":
+                    admitted["nodeName"] = "source-cluster-worker"
                 elif regression in ("density path", "clickhouse alias", "scratch alias"):
                     # An injected native alias still affects the direct entrypoint.
                     alias = {
@@ -1644,8 +1651,8 @@ class JourneysTest(unittest.TestCase):
             builder.write_text("import shutil, sys\nshutil.copytree(sys.argv[1], sys.argv[2])\n")
             mounted = base / bundle_subpath
             mounted.mkdir()  # Kubernetes already created the missing subPath.
-            command = ["sh", str(publisher), str(bundle), "unused-clp", str(base)]
-            check = ["sh", str(publisher), "--check", str(base)]
+            command = [str(publisher), str(bundle), "unused-clp", str(base)]
+            check = [str(publisher), "--check", str(base)]
             missing = subprocess.run(check, cwd=base, capture_output=True, text=True, timeout=5)
             self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
             self.assertIn("missing or unreadable file", missing.stderr)

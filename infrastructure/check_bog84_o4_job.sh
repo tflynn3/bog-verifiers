@@ -317,7 +317,7 @@ if [ -n "$prepare" ]; then
                  {name: ("SLIPWAY_PARAM_" + $key), value: $value}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         # Let the scheduler place the retry on the destination workload node.
-        if $prepare == "o1" or $prepare == "o4" then del(.spec.template.spec.nodeName) else . end |
+        del(.spec.template.spec.nodeName) |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
@@ -441,7 +441,7 @@ qualified_job() {
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
-    (if $prepare == "o1" or $prepare == "o4" then ($pod.nodeName // "") == "" else true end) and
+    (if $prepare != "" then ($pod.nodeName // "") == "" else true end) and
     ($verify.securityContext.runAsUser // $pod.securityContext.runAsUser) == 65532 and
     ($verify.securityContext.runAsGroup // $pod.securityContext.runAsGroup) == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and
