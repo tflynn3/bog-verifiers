@@ -157,11 +157,18 @@ sudo infrastructure/provision_bog84_o4.sh --check-o2
 ```
 
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
-before the next Job is generated. For a standalone retry, export the failed
+before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
+tests the patch against the pinned kslip v0.3.1 source and publishes an amd64/arm64
+image. Use the digest reference from its job summary as `BOG84_KSLIP_IMAGE`
+with `infrastructure/check_bog84_o4_job.sh --rollout kagent` after the
+worker and claim are ready. Check the newly generated Job after rollout.
+
+For a standalone retry, export the failed
 Job to a cluster with the qualified worker and bound claim. The retry keeps
 the original commit, verifier image digest, and all selected journeys.
 Set `BOG84_RETRY_REPOSITORY` or `BOG84_RETRY_IMAGE` when the destination needs
-a reachable Git endpoint or a mirror of the original verifier digest.
+a reachable Git endpoint or a mirror of the original verifier digest. The
+pinned verifier image must support the destination worker's architecture.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \
@@ -183,8 +190,9 @@ BOG84_RETRY_NAMESPACE=benchmarks \
 The preflight checks the worker and claim, then uses Kubernetes server-side
 dry runs for both the Job and its Pod template. It checks that Pod admission
 preserves the selected journeys, pinned image and source checkout, benchmark input paths,
-four-CPU provisioning, and the required mounts. The standalone retry writes matching
-`KSLIP_PARAM_*` and `SLIPWAY_PARAM_*` values for the selected O2 comparators so the
+four-CPU provisioning, and the required mounts. The standalone retry defaults
+the workspace to `/bog-workload` and writes matching `KSLIP_PARAM_*` and
+`SLIPWAY_PARAM_*` values for the workspace and selected O2 comparators so the
 factory adapter and direct verifier entrypoint resolve the same inputs.
 After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
 to check the running verifier. The checker first compares the live Pod's

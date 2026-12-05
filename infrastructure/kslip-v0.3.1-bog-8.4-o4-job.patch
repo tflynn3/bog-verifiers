@@ -27,15 +27,15 @@
 +	if params["MODE"] != "journeys" {
 +		return
 +	}
-+	var benchmark, clickhouse, density, localIntake, o4 bool
++	var benchmark, clickhouse, density, o4 bool
 +	for id := range strings.SplitSeq(params["JOURNEYS"], ",") {
 +		switch strings.TrimSpace(id) {
 +		case "bog/8.4/O1/J3":
 +			if host := params["BOG84_HOST"]; host == "" || host == "bog-linux-01" {
-+				benchmark, localIntake = true, true
++				benchmark = true
 +			}
 +		case "bog/8.4/O4/J1":
-+			benchmark, localIntake, o4 = true, true, true
++			benchmark, o4 = true, true
 +		case "bog/8.4/O4/J2":
 +			benchmark, clickhouse, o4 = true, true, true
 +		case "bog/8.4/O2/J2":
@@ -82,7 +82,7 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
-+	if (localIntake || o4) && params["BOG84_WORKDIR"] == "" {
++	if params["BOG84_WORKDIR"] == "" {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
 +	if o4 && params["ARTIFACT_DIR"] == "" {
@@ -166,7 +166,7 @@
 +			case "default local O1/J3":
 +				params["bog84_workdir"] = ""
 +				wantWorkdir = "/bog-workload"
-+			case "live intake", "raw search", "both", "operator tool":
++			case "live intake", "raw search", "both", "operator tool", "concurrent raw search", "archive density", "uppercase O2 parameters", "combined O2", "operator density":
 +				wantWorkdir = "/bog-workload"
 +			case "explicit local O1/J3":
 +				params["bog84_workdir"] = "/custom/scratch"
