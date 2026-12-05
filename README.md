@@ -211,6 +211,14 @@ infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
 infrastructure/check_bog84_o4_job.sh --preflight-o4 kagent retry.json
 ```
 
+If Kubernetes has collected the failed Job, recover a fresh manifest from the
+retained WorkflowRun step. Recovery requires a final infrastructure error, a
+digest-pinned verifier image, and static repository, branch, and commit inputs.
+
+```sh
+infrastructure/check_bog84_o4_job.sh --prepare-o4-run kagent WORKFLOWRUN o4 > retry.json
+```
+
 If the source cluster has no qualified worker or claim, export the retry for
 the benchmark cluster. Set `BOG84_RETRY_REPOSITORY` when the destination
 cannot reach the original Git endpoint. Set `BOG84_RETRY_IMAGE` to a

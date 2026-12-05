@@ -472,6 +472,7 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
+                "--request-timeout=5s -n kagent get workflowrun -o json -- o4-expired") cat "$WORKFLOW_RUN" ;;
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
@@ -642,6 +643,66 @@ class JourneysTest(unittest.TestCase):
                                 for name, value in env.items() if name.startswith("KSLIP_")})
                     quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
                     self.check_bog84_workload_setup(((quota, 4),), selected_ids=[selected], job_env=env)
+
+        # Managed O4 Jobs can be collected before QA gets the failure report.
+        # Recover directly from the retained step and launch the frozen scripts
+        # using the resources and environment carried in the rebuilt manifest.
+        params = {"mode": "journeys", "journeys": ",".join(ids), "branch": "main",
+                  "repository": inputs["KSLIP_PARAM_REPOSITORY"], "commit": inputs["KSLIP_PARAM_COMMIT"]}
+        verification = {"image": verify_container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
+        workflow = {
+            "kind": "WorkflowRun", "metadata": {"name": "o4-expired", "namespace": "kagent"},
+            "spec": {"steps": [{"name": "o4", "verify": {
+                "verifier": "bog-blackbox", "params": params, "timeoutSeconds": 1800}}]},
+            "status": {"steps": [{"name": "o4", "verification": verification}]},
+        }
+        workflow_file = source.parent / "workflow-o4.json"
+        workflow_file.write_text(json.dumps(workflow))
+        recover = [checker, "--prepare-o4-run", "kagent", "o4-expired", "o4"]
+        recover_env = dict(portable_env, WORKFLOW_RUN=str(workflow_file))
+        proc = subprocess.run(recover, env=recover_env, check=True, capture_output=True, text=True, timeout=5)
+        recovered = json.loads(proc.stdout)
+        self.assertEqual(recovered["metadata"]["namespace"], "benchmarks")
+        self.assertEqual(recovered["spec"]["activeDeadlineSeconds"], 1800)
+        recovered["metadata"].update(name="recovered-o4", uid="recovered-o4-uid")
+        pod_spec = recovered["spec"]["template"]["spec"]
+        [container] = pod_spec["containers"]
+        self.assertEqual(container["image"], mirror)
+        self.assertEqual(container["resources"]["requests"], container["resources"]["limits"])
+        retry_file.write_text(proc.stdout)
+        admitted_job.write_text(json.dumps(recovered))
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
+        subprocess.run(preflight, env=destination_env, check=True, capture_output=True, text=True, timeout=5)
+        env = {entry["name"]: entry["value"] for entry in container["env"]}
+        self.assertEqual(env["KSLIP_PARAM_COMMIT"], params["commit"])
+        self.assertEqual(env["KSLIP_PARAM_BRANCH"], params["branch"])
+        self.assertEqual(env["KSLIP_PARAM_REPOSITORY"], repository)
+        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                    for name, value in env.items() if name.startswith("KSLIP_")})
+        quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
+        self.check_bog84_workload_setup(((quota, 4),), selected_ids=ids, job_env=env)
+
+        for layer, file, changed in (
+            ("Job", admitted_job, ("KSLIP_PARAM_COMMIT", "3" * 40)),
+            ("Pod", admitted_pod, ("KSLIP_PARAM_BOG84_CLICKHOUSE", "/other/clickhouse")),
+        ):
+            with self.subTest(admission_layer=layer):
+                original = file.read_text()
+                mutated = json.loads(original)
+                owner = mutated["spec"]["template"] if layer == "Job" else mutated
+                [verify_container] = owner["spec"]["containers"]
+                next(entry for entry in verify_container["env"] if entry["name"] == changed[0])["value"] = changed[1]
+                file.write_text(json.dumps(mutated))
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
+                self.assertIn(f"O4 retry {layer} admission must preserve", blocked.stderr)
+                file.write_text(original)
+
+        verification["attempts"].append({"outcome": "Passed"})
+        workflow_file.write_text(json.dumps(workflow))
+        blocked = subprocess.run(recover, env=recover_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("expected a Bog 8.4 verifier step with an infrastructure error", blocked.stderr)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
