@@ -6,6 +6,7 @@ repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 check_bundle() {
     PYTHONPATH="$repo" python3 -B - "$1" <<'PY'
 import os
+import re
 import subprocess
 import sys
 
@@ -17,8 +18,12 @@ try:
         os.setgid(65532)
         os.setuid(65532)
     root = bog84_density_bundle(dict(os.environ, **{BOG84_DENSITY_PARAM: sys.argv[1]}))
-    subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=root, check=True)
-except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    entries = (root / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+    names = sorted(re.findall(r"^[0-9a-f]{64}  ([^/\n]+)$", "\n".join(entries), re.MULTILINE))
+    if len(entries) != 4 or names != ["density.json", "density.ndjson", "prefix-19.zst", "prefix-3.zst"]:
+        raise ValueError("SHA256SUMS must cover all four frozen density files exactly once")
+    subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=root, timeout=6, check=True)
+except (OSError, ValueError, subprocess.SubprocessError) as exc:
     sys.exit(f"O2/J3 density bundle: {exc}")
 PY
 }
@@ -50,8 +55,8 @@ umask 022
 stage=$(mktemp -d "$workload/.density.XXXXXXXX")
 trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$stage"' EXIT
 trap 'exit 2' HUP INT TERM
-archives=$(PYTHONPATH="$repo" python3 -B -m infrastructure.prepare_bog84_density "$1" "$stage/archives")
-python3 -B "$repo/journeys/8.4/density_fixture.py" "$archives" "$stage/density" "$2"
+archives=$(PYTHONPATH="$repo" python3 -B -m infrastructure.prepare_bog84_density "$1" "$stage/archives") || exit 2
+python3 -B "$repo/journeys/8.4/density_fixture.py" "$archives" "$stage/density" "$2" || exit 2
 # Let the verifier UID traverse the completed stage before it is published.
 chmod 0711 "$stage"
 check_bundle "$stage/density" || exit 2

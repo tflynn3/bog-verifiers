@@ -33,6 +33,10 @@ jobs:
         run: |
           git apply ../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
           go test ./internal/workflow -run '^TestBog84VerifierJob' -count=1
+      # The upstream Dockerfile cross-compiles Go, then runs apt-get on the target platform.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@v3
       - name: Publish the tested controller by digest
         env:
