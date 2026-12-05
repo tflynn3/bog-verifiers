@@ -90,13 +90,15 @@ journey_params='
         all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
     def ext4_workspace($ids; $host):
         local_intake($ids; $host) or ($ids | index("bog/8.4/O4/J1")) != null;
-    def density_mounted($verify; $density):
+    def density_mounted($pod; $verify; $density):
         if $density == "" or $density == "/fixtures/density" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
                 .mountPath == "/fixtures/density" and .readOnly == true and .subPathExpr == null)
         else
-            any($verify.volumeMounts[]?; .mountPath as $mount |
-                $density == $mount or ($density | startswith($mount + "/")))
+            ([$verify.volumeMounts[]? | .mountPath as $mount |
+                select($density == $mount or ($density | startswith($mount + "/")))] |
+                max_by(.mountPath | length)) as $mount |
+            $mount != null and any($pod.volumes[]?; .name == $mount.name)
         end;
 '
 kube() {
@@ -213,10 +215,12 @@ if [ -n "$prepare" ]; then
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
         if $retry_image != "" then
-            (.spec.template.spec.containers[] | select(.name == "verify") | .image) |=
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (if ($retry_image | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
-                    (split("@") | last) == ($retry_image | split("@") | last) and contains("@")
-                 then $retry_image
+                    (.image | split("@") | last) == ($retry_image | split("@") | last) and
+                    (.image | contains("@"))
+                 then .image = $retry_image |
+                    if .imagePullPolicy == "Never" then .imagePullPolicy = "IfNotPresent" else . end
                  else error("BOG84_RETRY_IMAGE must reference a mirror of the original verifier image digest")
                  end)
         else . end |
@@ -304,7 +308,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         param($env; "ARTIFACT_DIR") == "/bog-workload"
      else true end) and
     (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
-    (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
+    (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($pod; $verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         $clickhouse != "" and
         (if $clickhouse == "/bog-tools/clickhouse" then
@@ -342,10 +346,10 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         "\($journey) workspace override \($workdir) must point to a writable ext4 mount. Clear BOG84_WORKDIR to use /bog-workload."
     ' >&2
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
-        .spec.template.spec.containers[] | select(.name == "verify") |
+        .spec.template.spec as $pod | $pod.containers[] | select(.name == "verify") |
         . as $verify | params as $env | param($env; "BOG84_DENSITY") as $density |
         select((journeys($env) | index("bog/8.4/O2/J3")) and
-            (density_mounted($verify; $density) | not)) |
+            (density_mounted($pod; $verify; $density) | not)) |
         "O2/J3 requires the density bundle at \(if $density == "" then "/fixtures/density" else $density end). For the default path mount the bog-84-workload density subdirectory read-only."
     ' >&2
     if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'

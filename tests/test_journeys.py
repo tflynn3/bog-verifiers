@@ -421,6 +421,7 @@ class JourneysTest(unittest.TestCase):
                   "KSLIP_PARAM_COMMIT": "1" * 40}
         digest = "sha256:" + "a" * 64
         container = {"name": "verify", "image": f"docker.io/library/bog-verifier@{digest}",
+                     "imagePullPolicy": "Never",
                      "env": [{"name": name, "value": value} for name, value in inputs.items()],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
@@ -486,6 +487,7 @@ class JourneysTest(unittest.TestCase):
         })])
         [result] = pod["containers"]
         self.assertEqual(result["image"], container["image"])
+        self.assertEqual(result["imagePullPolicy"], "Never")
         self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532})
         self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
         self.assertEqual(result["resources"],
@@ -515,6 +517,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
         [portable_verify] = retry["spec"]["template"]["spec"]["containers"]
         self.assertEqual(portable_verify["image"], mirror)
+        self.assertEqual(portable_verify["imagePullPolicy"], "IfNotPresent")
         portable_inputs = {item["name"]: item["value"] for item in portable_verify["env"]}
         self.assertEqual(portable_inputs, dict(job_env, KSLIP_PARAM_REPOSITORY=repository,
                                                SLIPWAY_PARAM_REPOSITORY=repository))
@@ -565,12 +568,13 @@ class JourneysTest(unittest.TestCase):
                                  dict(env, BOG84_O4_WORKLOAD="/bog-workload"))
                 self.assertEqual({mount["mountPath"] for mount in retry["volumeMounts"]}, expected_mounts)
                 if journey_id == journeys.BOG84_DENSITY and path == "/custom/density":
-                    container.pop("volumeMounts")
+                    source_pod.pop("volumes")
                     source.write_text(json.dumps(manifest))
                     unmounted = subprocess.run([checker, "--prepare-o2", str(source)],
                                                capture_output=True, text=True, timeout=5)
                     self.assertEqual(unmounted.returncode, 2, unmounted.stdout + unmounted.stderr)
                     self.assertEqual(unmounted.stdout, "")
+                    self.assertIn("O2/J3 requires the density bundle at /custom/density", unmounted.stderr)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o4_standalone_patch_provisions_the_requested_journeys(self):
@@ -1222,6 +1226,9 @@ class JourneysTest(unittest.TestCase):
         clickhouse = tools / "clickhouse"
         clickhouse.write_text('#!/bin/sh\n[ "$*" = "local --version" ] || exit 3\necho 26.12.1.1370\n')
         clickhouse.chmod(0o755)
+        raw_only = subprocess.run([*command[:2], "--check-o2-j2"], cwd=base, env=env,
+                                  capture_output=True, text=True, timeout=5)
+        self.assertEqual(raw_only.returncode, 0, raw_only.stdout + raw_only.stderr)
         density = base / "density"
         density.mkdir()
         (density / "clp").mkdir()
@@ -1235,8 +1242,14 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
         self.assertIn("density.ndjson: OK", ready.stdout)
         self.assertEqual(list((base / "scratch").iterdir()), [])
+        clickhouse.unlink()
+        density_only = subprocess.run([*command[:2], "--check-o2-j3"], cwd=base, env=env,
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual(density_only.returncode, 0, density_only.stdout + density_only.stderr)
+        self.assertIn("density.ndjson: OK", density_only.stdout)
         (density / "density.ndjson").write_bytes(b"corrupt\n")
-        corrupt = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        corrupt = subprocess.run([*command[:2], "--check-o2-j3"], cwd=base, env=env,
+                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(corrupt.returncode, 2, corrupt.stdout + corrupt.stderr)
         self.assertIn("density.ndjson: FAILED", corrupt.stdout)
 

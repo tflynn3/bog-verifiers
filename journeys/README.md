@@ -218,7 +218,6 @@ uses an alternate bundle path, that path must be inside a verifier volume mount.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o2 kagent "$failed_o2_job" > retry-o2.json
-kubectl create -f retry-o2.json
 ```
 
 If the source cluster lacks a qualified worker or local claim, export the
@@ -226,12 +225,11 @@ Job for the qualified cluster. Set `BOG84_RETRY_NAMESPACE` to the destination
 namespace and, if necessary, `BOG84_RETRY_REPOSITORY` to a reachable Git
 endpoint serving the same branch and commit. If the verifier image was loaded
 locally in the source cluster, set `BOG84_RETRY_IMAGE` to a registry mirror
-with the original image digest. For a combined O2/J2 and O2/J3 retry using
-the default mounts, run `sudo sh infrastructure/provision_bog84_o4.sh --check-o2`
-on the destination worker. It checks writable ext4 scratch and ClickHouse
-26.12.1.1370 as UID 65532 and verifies the density bundle checksums as that
-same UID. For O2/J3 only, use
-`sudo sh infrastructure/provision_bog84_density.sh --check /srv/bog-84-workload`.
+with the original image digest. The retry can pull the same digest from the mirror.
+Run `sudo sh infrastructure/provision_bog84_o4.sh --check-o2` on the
+destination worker for a combined retry using the default mounts. Use
+`--check-o2-j2` for raw search only or `--check-o2-j3` for density only.
+Each check verifies writable ext4 scratch and the selected inputs as UID 65532.
 Then check the destination cluster before submitting the retry.
 
 ```sh

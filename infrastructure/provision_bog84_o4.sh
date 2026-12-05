@@ -7,14 +7,14 @@ fail() {
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-o2|CLICKHOUSE_EXECUTABLE}"
+[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 [ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
 root=/srv/bog-84-workload
 for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
 done
-if [ "$1" != --scratch-only ]; then
+if [ "$1" != --scratch-only ] && [ "$1" != --check-o2-j3 ]; then
     [ ! -L "$root/tools" ] || fail "$root/tools is a symbolic link"
 fi
 
@@ -39,16 +39,22 @@ check_clickhouse() {
         fail "expected ClickHouse 26.12.1.1370, got $version"
 }
 
-if [ "$1" = --check-o2 ]; then
+case "$1" in
+--check-o2|--check-o2-j2|--check-o2-j3)
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     failed=0
     (require_ext4 "$root/scratch"; check_scratch) || failed=2
-    (check_clickhouse "$root/tools/clickhouse") || failed=2
-    sh "$infra/provision_bog84_density.sh" --check "$root" || failed=2
+    if [ "$1" != --check-o2-j3 ]; then
+        (check_clickhouse "$root/tools/clickhouse") || failed=2
+    fi
+    if [ "$1" != --check-o2-j2 ]; then
+        sh "$infra/provision_bog84_density.sh" --check "$root" || failed=2
+    fi
     [ "$failed" -eq 0 ] || exit "$failed"
-    printf 'Verified O2 scratch, ClickHouse and density bundle for UID 65532 under %s\n' "$root"
+    printf 'Verified worker inputs for %s as UID 65532 under %s\n' "$1" "$root"
     exit 0
-fi
+    ;;
+esac
 
 if [ "$1" != --scratch-only ]; then
     [ -f "$1" ] && [ -r "$1" ] || fail "cannot read ClickHouse executable $1"
