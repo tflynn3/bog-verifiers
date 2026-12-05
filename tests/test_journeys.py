@@ -14,13 +14,14 @@ import tempfile
 from textwrap import dedent
 import types
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import journeys
 import verify
-from infrastructure import build_bog_8_1, build_loghub_6_0
+from infrastructure import build_bog_8_1, build_loghub_6_0, prepare_bog84_density
 
 LOGHUB_BUNDLE = ROOT / "infrastructure" / "loghub-fixtures.tar.gz"
 
@@ -166,6 +167,7 @@ class JourneysTest(unittest.TestCase):
             assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
             sys.path.insert(0, str(Path(script).parent))
             import bench
+            import search
 
             def begin_intake(date="default"):
                 if journey == "bog/8.4/O1/J3":
@@ -175,10 +177,16 @@ class JourneysTest(unittest.TestCase):
                 if journey == "bog/8.4/O2/J2":
                     assert date == "default"
                     assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == "/bog-tools/clickhouse"
-                    raise RuntimeError("O2/J2 reached mixed Loghub search setup")
+                    row = b'{"ts":"2026-01-02T00:00:00Z","line":"fixture row"}'
+                    return [b"\\n".join([row] * 202)] * 1000
                 assert date == "dec04"
                 assert list(work.glob("load-*")), "J1 did not create its replay directory"
                 raise RuntimeError("O4/J1 reached mixed Loghub intake setup")
+
+            def begin_raw_search(args, path, batches, families, *, indexed):
+                assert indexed and path == work and len(batches) == 1000
+                assert all(len(probes) == 36 for probes in families.values())
+                raise RuntimeError("O2/J2 reached indexed raw-search comparison")
 
             def begin_search(name):
                 assert name == "bog-v8.3.0"
@@ -193,6 +201,8 @@ class JourneysTest(unittest.TestCase):
             sys.argv = [script, *args]
             with ExitStack() as cpu_mocks, patch.object(bench, "mixed", side_effect=begin_intake), \
                  patch.object(bench, "bundled", side_effect=begin_search):
+                if journey == "bog/8.4/O2/J2":
+                    cpu_mocks.enter_context(patch.object(search, "compare_raw", side_effect=begin_raw_search))
                 if not native:
                     cpu_mocks.enter_context(patch.object(bench, "Path", return_value=quota))
                     cpu_mocks.enter_context(patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True))
@@ -213,7 +223,7 @@ class JourneysTest(unittest.TestCase):
                     raise
             """)
         outcomes = {"O1/J3": "O1/J3 reached mixed Loghub intake setup",
-                    "O2/J2": "O2/J2 reached mixed Loghub search setup",
+                    "O2/J2": "O2/J2 reached indexed raw-search comparison",
                     "O4/J1": "O4/J1 reached mixed Loghub intake setup",
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
@@ -244,7 +254,7 @@ class JourneysTest(unittest.TestCase):
                     code = journeys.main(profile_work, profile_work, "a" * 40, verify)
                 report = json.loads((profile_work / "artifacts" / "result.json").read_text())
                 results = report["suites"]
-                self.assertEqual(code, 2)
+                self.assertEqual(code, 2, results)
                 self.assertEqual(report["status"], "infra_error")
                 self.assertFalse((profile_work / "passed").exists())
                 self.assertEqual([entry["name"] for entry in results], ids)
@@ -262,6 +272,35 @@ class JourneysTest(unittest.TestCase):
                         self.assertIn(expected, diagnostic)
                         self.assertNotIn("patched kslip controller", diagnostic)
                 self.assertEqual(list(workload.iterdir()), [])
+
+    def test_bog84_o2_j3_normalizes_upstream_archives_without_changing_log_bytes(self):
+        archives = Path(self.tmp.name) / "upstream"
+        archives.mkdir()
+        raw = b"first\r\nsecond\xff\nunused\n"
+        test_sources = []
+        for filename, member, _, name, target, _ in prepare_bog84_density.SOURCES:
+            path = archives / filename
+            if path.suffix == ".zip":
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr(f"logs/{member}", raw)
+            else:
+                with tarfile.open(path, "w:gz") as archive:
+                    entry = tarfile.TarInfo(f"logs/{member}")
+                    entry.size = len(raw)
+                    archive.addfile(entry, io.BytesIO(raw))
+            checksum = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+            test_sources.append((filename, member, checksum, name, target, 2))
+
+        output = archives.parent / "normalized"
+        with patch.object(prepare_bog84_density, "SOURCES", test_sources):
+            self.assertEqual(prepare_bog84_density.prepare(archives, output), output)
+            for _, _, _, name, target, _ in test_sources:
+                with build_loghub_6_0.open_log(output / f"{name}.tar.gz", target) as source:
+                    self.assertEqual(source.read(), b"first\r\nsecond\xff\n")
+            self.assertEqual(prepare_bog84_density.prepare(output, archives.parent / "unused"), output)
+            (archives / "HDFS_v1.zip").write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "unexpected Loghub archive checksum"):
+                prepare_bog84_density.prepare(archives, archives.parent / "corrupt")
 
     def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
         directory = ROOT / "journeys"

@@ -151,6 +151,7 @@ infrastructure/check_bog84_o4_job.sh kagent "$job"
 infrastructure/check_bog84_o4_job.sh --runtime kagent "$job"
 ```
 
+The preflight checks that the worker advertises at least four allocatable CPUs.
 The Job check verifies resources, worker and bound claim. A one-CPU Job
 reports its actual CPU request and limit and exits with status 2.
 Run the runtime check while the verifier Pod is running. It checks the
@@ -177,8 +178,14 @@ python3 -B journeys/8.4/density_fixture.py <archives> <new-bundle-directory> <cl
 ```
 
 For managed O2/J3 runs, build and publish the bundle on the worker before
-creating the Job. This invokes the same frozen builder and verifies the checksums
-before publishing the complete directory at `/srv/bog-84-workload/density`.
+creating the Job. The provisioner accepts the original record 8196385 files
+(`HDFS_v1.zip`, `BGL.zip`, `SSH.tar.gz`, and `Mac.tar.gz`) or the four
+archives already prepared for the frozen builder (`HDFS_1.tar.gz`,
+`BGL.tar.gz`, `OpenSSH.tar.gz`, and `Mac.tar.gz`). For the original files,
+it verifies the published checksums and prepares byte-identical log prefixes
+with the member names the builder expects. It then runs the frozen builder
+and verifies the resulting checksums before publishing the complete directory
+at `/srv/bog-84-workload/density`.
 
 ```sh
 sh infrastructure/provision_bog84_density.sh "$archives" "$clp_core" /srv/bog-84-workload

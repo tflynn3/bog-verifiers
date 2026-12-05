@@ -39,9 +39,12 @@ if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
     failed=1
 fi
 if ! kube get node bog-linux-01 -o json | jq -e '
-    .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True")
+    def millicpu:
+        if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
+    .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True") and
+    ((.status.allocatable.cpu // "0") | millicpu >= 4000)
 ' >/dev/null; then
-    echo "Missing Ready, schedulable benchmark worker bog-linux-01" >&2
+    echo "Expected a Ready, schedulable bog-linux-01 worker with at least four allocatable CPUs" >&2
     failed=1
 fi
 if ! kube -n "$namespace" get pvc bog-84-workload -o json |

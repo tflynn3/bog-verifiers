@@ -17,7 +17,8 @@ umask 022
 stage=$(mktemp -d "$workload/.density.XXXXXXXX")
 trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$stage"' EXIT
 trap 'exit 2' HUP INT TERM
-python3 -B "$repo/journeys/8.4/density_fixture.py" "$1" "$stage/density" "$2"
+archives=$(PYTHONPATH="$repo" python3 -B -m infrastructure.prepare_bog84_density "$1" "$stage/archives")
+python3 -B "$repo/journeys/8.4/density_fixture.py" "$archives" "$stage/density" "$2"
 (cd "$stage/density" && sha256sum -c SHA256SUMS)
 # Publish the complete directory in one rename. Fail if another provisioner won.
 mv -T -n -- "$stage/density" "$destination"

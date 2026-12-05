@@ -113,7 +113,7 @@
 +		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", "", 4000, 2},
 +		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "", "", "", 4000, 2},
 +		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "", "", 4000, 2},
-+		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", "", 4000, 3},
++		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J1, bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", "", 4000, 3},
 +		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", "", 4000, 1},
 +		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", "", "", 4000, 1},
 +		{"other journey", "bog-blackbox", "journeys", "bog/8.4/O4/J20", "", "", "", 1000, 0},
@@ -192,8 +192,8 @@
 +			Params:   map[string]string{"mode": "journeys", "journeys": "bog/8.4/O1/J1"},
 +		},
 +	}
-+	// Resolved parameters, rather than the raw step parameters, select O4.
-+	params := map[string]string{"mode": "journeys", "journeys": "bog/8.4/O4/J2"}
++	// Resolved parameters select the full O2 delivery profile.
++	params := map[string]string{"mode": "journeys", "journeys": "bog/8.4/O2/J1,bog/8.4/O2/J2,bog/8.4/O2/J3"}
 +	evidence := &v1.WorkflowVerification{CandidateCommit: "candidate"}
 +	pod := state.verifierJob(step, evidence, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
 +	if len(pod.InitContainers) != 1 {
