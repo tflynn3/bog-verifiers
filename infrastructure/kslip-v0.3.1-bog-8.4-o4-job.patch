@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,77 @@
+@@ -423,7 +423,87 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -8,19 +8,30 @@
 +		},
 +	}
 +	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
-+	provisionBog84Benchmarks(stepSpec.Verify.Verifier, params, &job.Spec.Template.Spec)
++	provisionBog84Benchmarks(stepSpec.Verify.Verifier, &job.Spec.Template.Spec)
 +	return job
 +}
 +
-+func provisionBog84Benchmarks(verifier string, params map[string]string, pod *corev1.PodSpec) {
-+	if verifier != "bog-blackbox" || params["mode"] != "journeys" {
++func provisionBog84Benchmarks(verifier string, pod *corev1.PodSpec) {
++	if verifier != "bog-blackbox" {
++		return
++	}
++	container := &pod.Containers[0]
++	// Use the same parameter names and values that the verifier entrypoint receives.
++	params := make(map[string]string)
++	for _, env := range container.Env {
++		if name, ok := strings.CutPrefix(env.Name, "KSLIP_PARAM_"); ok {
++			params[name] = env.Value
++		}
++	}
++	if params["MODE"] != "journeys" {
 +		return
 +	}
 +	var benchmark, clickhouse, density bool
-+	for id := range strings.SplitSeq(params["journeys"], ",") {
++	for id := range strings.SplitSeq(params["JOURNEYS"], ",") {
 +		switch strings.TrimSpace(id) {
 +		case "bog/8.4/O1/J3":
-+			if host := params["bog84_host"]; host == "" || host == "bog-linux-01" {
++			if host := params["BOG84_HOST"]; host == "" || host == "bog-linux-01" {
 +				benchmark = true
 +			}
 +		case "bog/8.4/O4/J1":
@@ -45,7 +56,6 @@
 +			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "bog-84-workload"},
 +		},
 +	})
-+	container := &pod.Containers[0]
 +	container.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
 +	container.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("4")
 +	// Static CPU Manager assigns exclusive CPUs to Guaranteed containers
@@ -62,12 +72,12 @@
 +	})
 +	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
-+	if path := params["bog84_density"]; density && (path == "" || path == "/fixtures/density") {
++	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
 +	}
-+	if path := params["bog84_clickhouse"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
++	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -85,7 +95,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,129 @@
 +package workflow
 +
 +import (
@@ -113,6 +123,7 @@
 +		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", "", 4000, 2},
 +		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "/bog-tools/clickhouse", "", "", 4000, 2},
 +		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", "", 4000, 2},
++		{"uppercase O2 parameters", "bog-blackbox", "journeys", "bog/8.4/O2/J2,bog/8.4/O2/J3", "", "", "", 4000, 3},
 +		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J1, bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", "", 4000, 3},
 +		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", "", 4000, 1},
 +		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", "", "", 4000, 1},
@@ -124,6 +135,9 @@
 +			state := runState{Reconciler: &Reconciler{}, run: newVerifiedWorkflow("https://example.com/bog")}
 +			step := v1.WorkflowStep{Verify: &v1.WorkflowVerifyStep{Verifier: tc.verifier}}
 +			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool, "bog84_density": tc.density}
++			if tc.name == "uppercase O2 parameters" {
++				params = map[string]string{"MODE": tc.mode, "JOURNEYS": tc.ids, "BOG84_CLICKHOUSE": tc.tool, "BOG84_DENSITY": tc.density}
++			}
 +			if tc.host != "" {
 +				params["bog84_host"] = tc.host
 +			}
