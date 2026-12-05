@@ -241,9 +241,10 @@ requires writable ext4 scratch. Run
 with the Linux ClickHouse 26.12.1.1370 executable. The script creates private
 ext4 scratch for UID/GID 65532 and verifies the comparator under that identity
 before publishing it at `/srv/bog-84-workload/tools/clickhouse`. Register the
-worker with Kubernetes, bind the [local volume and claim](infrastructure/bog-8.4-o4-storage.yaml)
-in the destination namespace, and make the pinned verifier image available
-on the worker. Recheck the scratch and comparator as UID 65532 with
+worker with Kubernetes, render the local PV and claim for the destination
+namespace with `infrastructure/check_bog84_o4_job.sh --storage-o4 NAMESPACE`,
+and bind them there. Make the pinned verifier image available on the worker.
+Recheck the scratch and comparator as UID 65532 with
 `sudo infrastructure/provision_bog84_o4.sh --check-o4` before retrying.
 
 For a managed run, roll out the
@@ -286,9 +287,10 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 
 The server-side dry runs check the admitted Job and Pod for the workload
 mount, four-CPU allocation and verifier identity before any workload starts.
-The [Job checker](infrastructure/check_bog84_o4_job.sh) also supports
-`--standalone --runtime NAMESPACE JOB` to verify the running pod's effective
-CPU quota, affinity, scratch filesystem, and tools.
+Run `infrastructure/check_bog84_o4_job.sh --runtime-o4 NAMESPACE JOB` for a
+standalone retry. It checks that the live Pod is bound to the node with the
+`bog-linux-01` hostname label, then probes effective CPU quota, affinity,
+scratch filesystem, and tools inside the verifier container.
 The patched controller sets `TMPDIR=/bog-workload` and defaults both
 `BOG84_WORKDIR` and `artifact_dir` to that mount for either O4 journey.
 Collect pod events, termination state, logs, and verdict artifacts after the run.

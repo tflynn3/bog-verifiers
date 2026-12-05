@@ -567,9 +567,12 @@ class JourneysTest(unittest.TestCase):
                 "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- o4-expired") cat "$WORKFLOW_RUN" ;;
-                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"workload-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" -n benchmarks get job o4-retry-test "*) cat "$ADMITTED_JOB" ;;
+                *" -n benchmarks get pods "*) cat "$RUNNING_PODS" ;;
+                *" -n benchmarks exec running-o4 "*) printf '%s\\n' 'reached runtime probe' ;;
                 *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
                     cat > "$POD_REQUEST"
@@ -661,6 +664,45 @@ class JourneysTest(unittest.TestCase):
         admitted = json.loads(admitted_pod.read_text())["spec"]["containers"][0]
         env = {item["name"]: item["value"] for item in admitted["env"]}
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
+
+        storage = subprocess.run([checker, "--storage-o4", "benchmarks"], env=destination_env,
+                                 check=True, capture_output=True, text=True, timeout=5)
+        volume, claim = json.loads(storage.stdout)["items"]
+        self.assertEqual(volume["spec"]["claimRef"], {"namespace": "benchmarks", "name": "bog-84-workload"})
+        self.assertEqual(volume["spec"]["nodeAffinity"], destination_volume["spec"]["nodeAffinity"])
+        self.assertEqual(claim["metadata"]["namespace"], "benchmarks")
+        self.assertEqual(claim["spec"]["volumeName"], volume["metadata"]["name"])
+
+        running_pods = source.parent / "running-pods.json"
+        runtime_env = dict(destination_env, RUNNING_PODS=str(running_pods))
+        runtime = [checker, "--runtime-o4", "benchmarks", "o4-retry-test"]
+        for change in ("none", "wrong node", "unbound", "one CPU", "missing mount"):
+            with self.subTest(running_pod=change):
+                effective = json.loads(json.dumps(pod_spec))
+                if change != "unbound":
+                    effective["nodeName"] = "old-worker" if change == "wrong node" else "workload-node"
+                if change == "one CPU":
+                    effective["containers"][0]["resources"]["limits"]["cpu"] = "1"
+                if change == "missing mount":
+                    effective["containers"][0]["volumeMounts"] = []
+                running_pods.write_text(json.dumps({"items": [{
+                    "kind": "Pod",
+                    "metadata": {"name": "running-o4", "ownerReferences": [
+                        {"uid": "admitted-o4-uid", "controller": True},
+                    ]},
+                    "spec": effective,
+                    "status": {"qosClass": "Guaranteed", "containerStatuses": [
+                        {"name": "verify", "state": {"running": {}}},
+                    ]},
+                }]}))
+                probe = subprocess.run(runtime, env=runtime_env, capture_output=True, text=True, timeout=5)
+                if change == "none":
+                    self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+                    self.assertIn("reached runtime probe", probe.stdout)
+                else:
+                    self.assertEqual(probe.returncode, 2, probe.stdout + probe.stderr)
+                    self.assertIn("Running verifier Pod must preserve", probe.stderr)
+                    self.assertNotIn("reached runtime probe", probe.stdout)
 
         # Dropping either journey during admission can still yield a qualified
         # Job for the remaining journey. Reject it before inspecting the Pod.

@@ -32,7 +32,7 @@ if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
-        --runtime-o1|--runtime-o2)
+        --runtime-o1|--runtime-o2|--runtime-o4)
             standalone=true
             runtime=true
             runtime_retry=${1#--runtime-}
@@ -51,7 +51,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1|--storage-o2} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -61,7 +61,7 @@ case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
-    --storage-o1|--storage-o2) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
+    --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
 retry_namespace=
@@ -247,7 +247,7 @@ if ! "$manifest" && ! {
 }; then
     echo "Workload claim $namespace/bog-84-workload must be Bound" >&2
     case "$selection" in
-        o1|o2) echo "Render the local PV and claim for the qualified worker with $0 --storage-$selection $namespace" >&2 ;;
+        o1|o2|o4) echo "Render the local PV and claim for the qualified worker with $0 --storage-$selection $namespace" >&2 ;;
     esac
     failed=1
 fi
