@@ -148,7 +148,7 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env={item["name"]: item["value"] for item in verify_container["env"]})
 
-    @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
+    @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
         inputs = {"KSLIP_PARAM_MODE": "journeys",
                   "KSLIP_PARAM_JOURNEYS": f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
@@ -157,15 +157,38 @@ class JourneysTest(unittest.TestCase):
                      "env": [{"name": name, "value": value} for name, value in inputs.items()],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
-        manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "archive-o2"},
-                    "spec": {"template": {"spec": {"containers": [container], "restartPolicy": "Never"}}}}
-        patch_path = ROOT / "infrastructure" / "bog-8.4-o2-job.patch.yaml"
+        labels = {"batch.kubernetes.io/controller-uid": "old-uid", "keep": "true"}
+        init = {"name": "source-fetch", "image": "example.invalid/source-fetch",
+                "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
+                              "limits": {"cpu": "1", "memory": "256Mi"}}}
+        manifest = {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "archive-o2", "namespace": "kagent", "uid": "old-uid",
+                         "ownerReferences": [{"uid": "old-workflow"}]},
+            "spec": {"selector": {"matchLabels": labels},
+                     "template": {"metadata": {"labels": labels},
+                                  "spec": {"containers": [container], "initContainers": [init],
+                                           "restartPolicy": "Never"}}},
+            "status": {"failed": 1},
+        }
+        source = Path(self.tmp.name) / "failed.json"
+        source.write_text(json.dumps(manifest))
+        checker = str(ROOT / "infrastructure" / "check_bog84_o4_job.sh")
+        failed = subprocess.run([checker, "--manifest", str(source)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertIn("cpuRequest=100m cpuLimit=1", failed.stderr)
         proc = subprocess.run(
-            ["kubectl", "patch", "--local", "--type=strategic", "-f", "-",
-             "--patch-file", str(patch_path), "-o", "json"],
-            input=json.dumps(manifest), check=True, capture_output=True, text=True, timeout=5,
+            [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
         )
-        pod = json.loads(proc.stdout)["spec"]["template"]["spec"]
+        job = json.loads(proc.stdout)
+        self.assertEqual(job["metadata"], {"generateName": "bog84-o2-retry-", "namespace": "kagent", "labels": {}})
+        self.assertNotIn("status", job)
+        self.assertNotIn("selector", job["spec"])
+        self.assertEqual(job["spec"]["template"]["metadata"]["labels"], {"keep": "true"})
+        pod = job["spec"]["template"]["spec"]
+        self.assertEqual(pod["initContainers"], [dict(init, resources={
+            "requests": init["resources"]["limits"], "limits": init["resources"]["limits"],
+        })])
         [result] = pod["containers"]
         self.assertEqual(result["image"], container["image"])
         self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532})
@@ -175,7 +198,8 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(pod["volumes"], [
             {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload"}},
         ])
-        self.assertEqual({item["name"]: item["value"] for item in result["env"]}, dict(
+        job_env = {item["name"]: item["value"] for item in result["env"]}
+        self.assertEqual(job_env, dict(
             inputs, BOG84_O4_WORKLOAD="/bog-workload", SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
         ))
         self.assertCountEqual(result["volumeMounts"], [
@@ -183,6 +207,15 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
+        self.check_bog84_density_launch(job_env=job_env)
+
+        result["volumeMounts"] = [mount for mount in result["volumeMounts"]
+                                  if mount["mountPath"] != "/fixtures/density"]
+        source.write_text(json.dumps(job))
+        missing_density = subprocess.run([checker, "--manifest", str(source)],
+                                         capture_output=True, text=True, timeout=5)
+        self.assertEqual(missing_density.returncode, 2, missing_density.stdout + missing_density.stderr)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o4_standalone_patch_provisions_the_requested_journeys(self):
@@ -532,6 +565,9 @@ class JourneysTest(unittest.TestCase):
                 prepare_bog84_density.prepare(archives, archives.parent / "corrupt")
 
     def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
+        self.check_bog84_density_launch()
+
+    def check_bog84_density_launch(self, *, job_env=None):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         bundle = Path(self.tmp.name) / "density"
@@ -583,7 +619,8 @@ class JourneysTest(unittest.TestCase):
             ("", "", reached, True),
         ):
             with self.subTest(canonical=canonical, managed=managed), \
-                 patch.dict(os.environ, {"KSLIP_PARAM_BOG84_DENSITY": managed,
+                 patch.dict(os.environ, {**(job_env or {}), "BOG84_O4_WORKLOAD": str(bundle.parent),
+                                         "KSLIP_PARAM_BOG84_DENSITY": managed,
                                          "SLIPWAY_PARAM_BOG84_DENSITY": canonical}), \
                  patch.object(journeys, "BOG84_DENSITY_MOUNT", bundle), \
                  patch.object(journeys.subprocess, "run", side_effect=start_child) as child:

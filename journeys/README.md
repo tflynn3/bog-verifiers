@@ -186,11 +186,25 @@ The manifest check validates the Job spec locally. The cluster preflight still
 checks the deployed controller, Ready worker and bound claim. The runtime check
 for O1/J3 also checks the December 3 intake fixture and comparator executables.
 
-For a standalone Job that runs O2/J2 or O2/J3, use
-[the O2 strategic merge patch](../infrastructure/bog-8.4-o2-job.patch.yaml)
-in the same command. Provision both `tools` and `density` on the claim
-before creating the Job. The patch mounts both and sets the provisioned
-ClickHouse path.
+For a standalone retry of an O2 Job, save the failed Job and prepare a fresh
+manifest. The checker applies [the O2 resource and volume patch](../infrastructure/bog-8.4-o2-job.patch.yaml),
+discards the old Job identity and selector, and matches source-fetch init
+requests to their limits for Guaranteed QoS. It validates the result locally
+and writes the manifest to stdout. The retry uses the same verifier image,
+candidate and journey list, and uses ClickHouse from the workload claim.
+Provision both `tools` and `density` on the claim before submitting it.
+
+```sh
+kubectl -n kagent get job "$failed_o2_job" -o json > failed-o2.json
+infrastructure/check_bog84_o4_job.sh --prepare-o2 failed-o2.json > retry-o2.json
+kubectl create -f retry-o2.json
+```
+
+Use the name returned by `kubectl create` with
+`infrastructure/check_bog84_o4_job.sh --standalone --runtime kagent "$retry_job"`.
+This standalone run produces its own Job logs. For the managed delivery gate,
+roll out the patched controller on the qualified cluster and submit a fresh
+workflow run.
 
 For a standalone Job that runs O4/J1 and O4/J2, use
 [the O4 strategic merge patch](../infrastructure/bog-8.4-o4-job.patch.yaml).

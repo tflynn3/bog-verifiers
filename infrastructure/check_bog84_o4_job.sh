@@ -6,6 +6,7 @@ runtime=false
 rollout=false
 standalone=false
 manifest=false
+prepare_o2=false
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -15,7 +16,7 @@ if [ "${1:-}" = --runtime ]; then
     shift
 fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 --manifest JOB_FILE" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o2} JOB_FILE" >&2
     exit 2
 fi
 
@@ -23,6 +24,7 @@ namespace=$1
 job=$2
 case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
+    --prepare-o2) prepare_o2=true; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
@@ -83,12 +85,30 @@ if [ -z "$job" ]; then
     exit 0
 fi
 
-if "$manifest"; then
+if "$prepare_o2"; then
+    infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    # A saved Job may include server identity and a selector tied to its old UID.
+    # Keep the pinned image, verifier parameters and source-fetch configuration.
+    patched=$(kubectl patch --local --type=strategic -f "$job" \
+        --patch-file "$infra/bog-8.4-o2-job.patch.yaml" -o json) || exit 2
+    job_spec=$(printf '%s\n' "$patched" | jq -e '
+        def clean_labels:
+            del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
+                .["controller-uid"], .["job-name"]);
+        del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
+        .metadata |= ({generateName: "bog84-o2-retry-", namespace, labels}
+            | with_entries(select(.value != null))) |
+        .metadata.labels |= ((. // {}) | clean_labels) |
+        .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
+        .spec.template.spec.initContainers[]?.resources |=
+            (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory)
+    ') || exit 2
+elif "$manifest"; then
     job_spec=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
-if ! printf '%s\n' "$job_spec" | jq -e '
+if ! printf '%s\n' "$job_spec" | jq -e --argjson prepare_o2 "$prepare_o2" '
     def param($env; $name):
         [$env["SLIPWAY_PARAM_" + $name], $env["KSLIP_PARAM_" + $name]]
         | map(select(. != null and . != "")) | first // "";
@@ -99,6 +119,10 @@ if ! printf '%s\n' "$job_spec" | jq -e '
     param($env; "BOG84_HOST") as $host |
     param($env; "BOG84_CLICKHOUSE") as $clickhouse |
     param($env; "MODE") == "journeys" and
+    (if $prepare_o2 then
+        any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
+        all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3")
+     else true end) and
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
         (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
@@ -131,7 +155,8 @@ if ! printf '%s\n' "$job_spec" | jq -e '
         ($pod.containers[] | select(.name == "verify")) as $verify |
         ([$verify.volumeMounts[]? | select(.mountPath == "/bog-workload") | .name] | first) as $mount |
         ([$pod.volumes[]? | select(.name == $mount) | .persistentVolumeClaim.claimName] | first) as $claim |
-        "node=\($pod.nodeSelector["kubernetes.io/hostname"] // "unset") workloadClaim=\($claim // "unset") cpuRequest=\($verify.resources.requests.cpu // "unset") cpuLimit=\($verify.resources.limits.cpu // "unset")"
+        ([$verify.volumeMounts[]? | select(.mountPath == "/fixtures/density" and .readOnly == true) | .subPath] | first) as $density |
+        "node=\($pod.nodeSelector["kubernetes.io/hostname"] // "unset") workloadClaim=\($claim // "unset") cpuRequest=\($verify.resources.requests.cpu // "unset") cpuLimit=\($verify.resources.limits.cpu // "unset") densitySubPath=\($density // "unset")"
     ')
     location=$namespace/$job
     if "$manifest"; then
@@ -148,6 +173,10 @@ fi
 
 [ "$failed" -eq 0 ] || exit 2
 if "$manifest"; then
+    if "$prepare_o2"; then
+        printf '%s\n' "$job_spec"
+        exit 0
+    fi
     echo "Bog 8.4 benchmark Job manifest verified for $job"
     exit 0
 fi
@@ -174,7 +203,7 @@ import tempfile
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
 from bench import FIXTURES, bundled, cpus, tool
-from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_O4_WORKLOAD_ENV, BOG84_WORKDIR_PARAM,
+from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_O4_WORKLOAD_ENV, BOG84_RAW_SEARCH, BOG84_WORKDIR_PARAM,
                       bog84_density_bundle, bog84_intake_root)
 
 cpus()
@@ -200,7 +229,14 @@ if ids & {BOG84_INTAKE, "bog/8.4/O4/J1"}:
 if BOG84_DENSITY in ids:
     root = bog84_density_bundle(os.environ)
     print(f"O2/J3 density bundle is readable at {root}")
-if ids & {"bog/8.4/O4/J2", "bog/8.4/O2/J2"}:
+if BOG84_RAW_SEARCH in ids:
+    bundled("bog-v8.3.0")
+    for name in ("victoria-logs-1.55.0", "sqlite3", "zstd", "rg"):
+        tool(name)
+    fixture = FIXTURES / "loghub-84-default.ndjson"
+    if not fixture.is_file() or not os.access(fixture, os.R_OK):
+        raise RuntimeError(f"missing or unreadable {BOG84_RAW_SEARCH} fixture: {fixture}")
+if ids & {"bog/8.4/O4/J2", BOG84_RAW_SEARCH}:
     parameter = ("SLIPWAY_PARAM_BOG84_CLICKHOUSE" if os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE")
                  else "KSLIP_PARAM_BOG84_CLICKHOUSE")
     ch = tool("clickhouse", parameter)
