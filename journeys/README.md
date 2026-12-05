@@ -202,8 +202,9 @@ removes the old Job identity and matches source-fetch init requests to limits
 for Guaranteed QoS. Submit the retry in a cluster with the qualified worker
 and bound claim. Use `--standalone --runtime` to check the retry while it runs.
 
-For a standalone retry of an O2 Job, save the failed Job and prepare a fresh
-manifest. The checker applies [the O2 resource and volume patch](../infrastructure/bog-8.4-o2-job.patch.yaml),
+For a standalone retry of an O2 Job, prepare a fresh manifest directly from
+the failed Job or from a saved Job file. The checker applies
+[the O2 resource and volume patch](../infrastructure/bog-8.4-o2-job.patch.yaml),
 discards the old Job identity and selector, and matches source-fetch init
 requests to their limits for Guaranteed QoS. It validates the result locally
 and writes the manifest to stdout. The retry preserves the verifier image,
@@ -214,8 +215,7 @@ directories required by the selected journeys before submission. When O2/J3
 uses an alternate bundle path, that path must be inside a verifier volume mount.
 
 ```sh
-kubectl -n kagent get job "$failed_o2_job" -o json > failed-o2.json
-infrastructure/check_bog84_o4_job.sh --prepare-o2 failed-o2.json > retry-o2.json
+infrastructure/check_bog84_o4_job.sh --prepare-o2 kagent "$failed_o2_job" > retry-o2.json
 kubectl create -f retry-o2.json
 ```
 

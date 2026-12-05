@@ -16,13 +16,16 @@ if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
 fi
-if [ "$#" -eq 3 ] && { [ "$1" = --prepare-o1 ] || [ "$1" = --prepare-o4 ]; } &&
-    ! "$runtime" && ! "$standalone"; then
-    source_namespace=$2
-    set -- "$1" "$3"
+if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
+    case "$1" in
+        --prepare-o1|--prepare-o2|--prepare-o4)
+            source_namespace=$2
+            set -- "$1" "$3"
+            ;;
+    esac
 fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o4} NAMESPACE JOB" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB" >&2
     exit 2
 fi
 
@@ -49,6 +52,9 @@ journey_params='
         end;
     def journeys($env):
         param($env; "JOURNEYS") | split(",") | map(gsub("^\\s+|\\s+$"; ""));
+    def o2_retry($ids):
+        any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
+        all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3");
     def density_mounted($verify; $density):
         if $density == "" or $density == "/fixtures/density" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
@@ -191,8 +197,7 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         ($host == "" or $host == "bog-linux-01") and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then
-        any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
-        all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3")
+        o2_retry($ids)
      elif $prepare == "o4" then
         any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
         all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2")
@@ -241,6 +246,12 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
             (density_mounted($verify; $density) | not)) |
         "O2/J3 requires the density bundle at \(if $density == "" then "/fixtures/density" else $density end). For the default path mount the bog-84-workload density subdirectory read-only."
     ' >&2
+    if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+        .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
+        param($env; "MODE") == "journeys" and o2_retry(journeys($env))
+    ' >/dev/null; then
+        echo "To prepare a standalone O2 retry on a qualified cluster, run $0 --prepare-o2 $namespace $job" >&2
+    fi
     if ! "$manifest" && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
         param($env; "BOG84_HOST") as $host |

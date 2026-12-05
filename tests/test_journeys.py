@@ -357,7 +357,32 @@ class JourneysTest(unittest.TestCase):
         proc = subprocess.run(
             [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
         )
-        job = json.loads(proc.stdout)
+        kubectl = source.parent / "kubectl"
+        kubectl.write_text(dedent("""\
+            #!/bin/sh
+            case "$*" in
+                "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
+                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"}}' ;;
+                "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
+                *) exit 99 ;;
+            esac
+            """))
+        kubectl.chmod(0o755)
+        kube_env = dict(os.environ, PATH=f"{source.parent}{os.pathsep}{os.environ['PATH']}",
+                        FAILED_JOB=str(source), REAL_KUBECTL=shutil.which("kubectl"))
+        live = subprocess.run([checker, "--prepare-o2", "kagent", "archive-o2"], env=kube_env,
+                              check=True, capture_output=True, text=True, timeout=5)
+        job = json.loads(live.stdout)
+        self.assertEqual(job, json.loads(proc.stdout))
+        missing = subprocess.run([checker, "--prepare-o2", "kagent", "missing"], env=kube_env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        live_check = subprocess.run([checker, "--standalone", "kagent", "archive-o2"], env=kube_env,
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(live_check.returncode, 2, live_check.stdout + live_check.stderr)
+        self.assertIn(f"{checker} --prepare-o2 kagent archive-o2", live_check.stderr)
         self.assertEqual(job["metadata"], {"generateName": "bog84-o2-retry-", "namespace": "kagent", "labels": {}})
         self.assertNotIn("status", job)
         self.assertNotIn("selector", job["spec"])
@@ -384,8 +409,10 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
+        old_limit = int(container["resources"]["limits"]["cpu"])
         cpu_limit = int(result["resources"]["limits"]["cpu"])
-        self.check_bog84_workload_setup(((str(cpu_limit * 100000), cpu_limit),),
+        self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
+                                         (str(cpu_limit * 100000), cpu_limit)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
         density_mount, = (mount for mount in result["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
         self.check_bog84_density_launch(job_env=job_env, bundle_subpath=density_mount["subPath"])
