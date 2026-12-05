@@ -35,10 +35,12 @@ BOG83_EXT4_JOURNEYS = {bog83_j1.J3, "bog/8.3/O3/J1"}
 BOG83_HOST_PARAM = "SLIPWAY_PARAM_BOG83_HOST"
 BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
 BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
+BOG84_INTAKE = "bog/8.4/O1/J3"
 BOG84_O4_JOURNEYS = {"bog/8.4/O4/J1", "bog/8.4/O4/J2"}
 BOG84_RAW_SEARCH = "bog/8.4/O2/J2"
 BOG84_DENSITY = "bog/8.4/O2/J3"
-BOG84_BENCHMARKS = BOG84_O4_JOURNEYS | {BOG84_RAW_SEARCH, BOG84_DENSITY}
+BOG84_BENCHMARKS = BOG84_O4_JOURNEYS | {BOG84_INTAKE, BOG84_RAW_SEARCH, BOG84_DENSITY}
+BOG84_HOST_PARAM = "SLIPWAY_PARAM_BOG84_HOST"
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
@@ -108,9 +110,13 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
+    bog84_host = os.environ.get(BOG84_HOST_PARAM, "bog-linux-01")
+    bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or bog84_host == "bog-linux-01")
     bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
-        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get(BOG84_O4_WORKLOAD_ENV)
+        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or None
+    if bog84_local and not bog84_root:
+        bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
     extra = {"host": host} if observed else {}
     try:
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
@@ -209,7 +215,10 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                               f"missing denominators={missing}")
             return result
         diagnostic = f"journey harness exited {proc.returncode}: {message}"
-        if journey_id in BOG84_BENCHMARKS and BOG84_O4_CPU_ERROR in message:
+        if journey_id == BOG84_INTAKE and "requires ext4 workspace" in message:
+            diagnostic += ("; mount the bog-84-workload scratch volume on bog-linux-01 "
+                           f"or set {BOG84_WORKDIR_PARAM} to a writable ext4 directory")
+        if bog84_local and BOG84_O4_CPU_ERROR in message:
             if "affinity exposes" in message:
                 diagnostic += ("; check the worker's CPU Manager assignment and the verifier's cpuset "
                                "for four usable CPUs")

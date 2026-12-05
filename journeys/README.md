@@ -91,7 +91,7 @@ Select the run with `SLIPWAY_PARAM_BOG84_HOST`. O4/J1 uses bog-linux-01.
 Performance journeys need four CPUs. The image packages the checksum-checked
 mixed Loghub inputs, v8.3.0, VictoriaLogs, SQLite, and DuckDB with httpfs.
 
-For managed O2/J2, O2/J3, O4/J1 and O4/J2 runs, apply the
+For managed O1/J3 on bog-linux-01, O2/J2, O2/J3, O4/J1 and O4/J2 runs, apply the
 [kslip controller patch](../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 to kslip tag `v0.3.1` and test the generated Job before building the controller
 image with the kslip Dockerfile.
@@ -114,8 +114,10 @@ kubectl -n kslip-system rollout status deployment/kslip-controller --timeout=120
 Rebuilding the verifier image
 alone leaves the stock controller's one-CPU limit in place. The patched
 controller sets a four-CPU request and limit on `bog-blackbox` journey Jobs
-selecting O2/J2, O2/J3, O4/J1 or O4/J2 and selects `bog-linux-01`. The cluster that creates
-the Jobs must have that worker Ready and schedulable, with four CPUs
+selecting local O1/J3, O2/J2, O2/J3, O4/J1 or O4/J2 and selects `bog-linux-01`.
+Run the cloud O1/J3 qualification separately on its provisioned host with
+`SLIPWAY_PARAM_BOG84_HOST=gcp-us-central1` and an explicit Local SSD workspace.
+The cluster that creates the Jobs must have that worker Ready and schedulable, with four CPUs
 available and the pinned verifier image available for its architecture.
 The controller matches the memory request to the existing limit so the Job
 has Guaranteed QoS, including when source delivery adds an init container.
@@ -158,7 +160,7 @@ checks and stops at intake or comparator setup before running either benchmark.
 
 ```sh
 bog-linux run -- env BOG84_NATIVE_SMOKE=1 python3 -B -m unittest \
-  tests.test_journeys.JourneysTest.test_bog84_o4_native_cpu_and_workspace_smoke
+  tests.test_journeys.JourneysTest.test_bog84_native_cpu_and_workspace_smoke
 ```
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370

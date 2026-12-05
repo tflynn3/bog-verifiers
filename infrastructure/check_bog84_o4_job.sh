@@ -64,9 +64,11 @@ if ! printf '%s\n' "$job_spec" | jq -e '
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify.env | map({key: .name, value: .value}) | from_entries) as $env |
     (($env.KSLIP_PARAM_JOURNEYS // "") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
+    ($env.KSLIP_PARAM_BOG84_HOST // "") as $host |
     $env.KSLIP_PARAM_MODE == "journeys" and
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
-        . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
+        . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
+        (. == "bog/8.4/O1/J3" and ($host == "" or $host == "bog-linux-01"))) and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
     $pod.securityContext.runAsUser == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and

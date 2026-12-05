@@ -67,9 +67,53 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    def test_bog84_o1_intake_workspace_qualification(self):
+        registry = journeys.load_registry(ROOT / "journeys")
+        managed = Path(self.tmp.name) / "managed"
+        managed.mkdir()
+        cloud = Path(self.tmp.name) / "local-ssd"
+        cloud.mkdir()
+        smoke = dedent("""
+            import runpy
+            import sys
+            from pathlib import Path
+            from unittest.mock import patch
+
+            filesystem, script, *args = sys.argv[1:]
+            sys.path.insert(0, str(Path(script).parent))
+            import bench
+
+            sys.argv = [script, *args]
+            with (
+                patch.object(bench, "shell", return_value=filesystem.encode()),
+                patch.object(bench, "cpus"),
+                patch.object(bench, "mixed", side_effect=RuntimeError("reached intake setup")),
+            ):
+                runpy.run_path(script, run_name="__main__")
+            """)
+        run = subprocess.run
+        for host, configured, filesystem, expected in (
+            ("bog-linux-01", "", "overlay", "bog-linux-01 requires ext4 workspace"),
+            ("gcp-us-central1", "", "ext4", "gcp-us-central1 requires the provisioned Local SSD workspace"),
+            ("gcp-us-central1", str(cloud), "xfs", "reached intake setup"),
+        ):
+            with self.subTest(host=host, configured=configured, filesystem=filesystem):
+                def start_child(command, **kwargs):
+                    if configured:
+                        self.assertEqual(Path(kwargs["cwd"]).parent, cloud)
+                    return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
+
+                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(managed),
+                                             "SLIPWAY_PARAM_BOG84_HOST": host,
+                                             "SLIPWAY_PARAM_BOG84_WORKDIR": configured}), \
+                     patch.object(journeys.subprocess, "run", side_effect=start_child):
+                    [result] = journeys.run_journeys([journeys.BOG84_INTAKE], registry, self.binary, timeout=3)
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn(expected, result["diagnostic"])
+
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
-    def test_bog84_o4_native_cpu_and_workspace_smoke(self):
+    def test_bog84_native_cpu_and_workspace_smoke(self):
         self.check_bog84_workload_setup((("native", 0),), native=True)
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False):
@@ -93,6 +137,10 @@ class JourneysTest(unittest.TestCase):
             import bench
 
             def begin_intake(date="default"):
+                if journey == "bog/8.4/O1/J3":
+                    assert date == "dec03"
+                    assert list(work.glob("intake-*")), "O1/J3 did not create its replay directory"
+                    raise RuntimeError("O1/J3 reached mixed Loghub intake setup")
                 if journey == "bog/8.4/O2/J2":
                     assert date == "default"
                     assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == "/bog-tools/clickhouse"
@@ -113,8 +161,7 @@ class JourneysTest(unittest.TestCase):
             allowed = sorted(os.sched_getaffinity(0)) if native else [2, 4, 6, 8, 10][:int(affinity_count)]
             sys.argv = [script, *args]
             with ExitStack() as cpu_mocks, patch.object(bench, "mixed", side_effect=begin_intake), \
-                 patch.object(bench, "bundled", side_effect=begin_search), \
-                 patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01"}):
+                 patch.object(bench, "bundled", side_effect=begin_search):
                 if not native:
                     cpu_mocks.enter_context(patch.object(bench, "Path", return_value=quota))
                     cpu_mocks.enter_context(patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True))
@@ -134,7 +181,8 @@ class JourneysTest(unittest.TestCase):
                         affinity.assert_not_called()
                     raise
             """)
-        outcomes = {"O4/J1": "O4/J1 reached mixed Loghub intake setup",
+        outcomes = {"O1/J3": "O1/J3 reached mixed Loghub intake setup",
+                    "O4/J1": "O4/J1 reached mixed Loghub intake setup",
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         if not native:
             outcomes["O2/J2"] = "O2/J2 reached mixed Loghub search setup"
@@ -148,6 +196,7 @@ class JourneysTest(unittest.TestCase):
                     return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
 
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
+                                             "SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": "",
                                              "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
                                              "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
