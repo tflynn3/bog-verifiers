@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run as root on bog-linux-01 to prepare scratch and optionally ClickHouse.
+# Run as root on bog-linux-01 to prepare or check benchmark inputs.
 set -eu
 
 fail() {
@@ -7,13 +7,9 @@ fail() {
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|CLICKHOUSE_EXECUTABLE}"
+[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-o2|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 [ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
-if [ "$1" != --scratch-only ]; then
-    [ -f "$1" ] && [ -r "$1" ] || fail "cannot read ClickHouse executable $1"
-fi
-
 root=/srv/bog-84-workload
 for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
@@ -27,6 +23,37 @@ require_ext4() {
     [ "$filesystem" = ext4 ] || fail "$1 is on $filesystem and requires ext4"
 }
 
+as_verifier() {
+    setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs "$@"
+}
+
+check_scratch() {
+    as_verifier sh -c 'p=$(mktemp -d "$1/.probe.XXXXXXXX") && rmdir "$p"' sh "$root/scratch" ||
+        fail "UID 65532 cannot create private scratch in $root/scratch"
+}
+
+check_clickhouse() {
+    version=$(as_verifier timeout -k 1s 5s "$1" local --version) ||
+        fail "ClickHouse cannot start as UID 65532 at $1"
+    printf '%s\n' "$version" | grep -Eq '(^|[^0-9.])26\.12\.1\.1370([^0-9.]|$)' ||
+        fail "expected ClickHouse 26.12.1.1370, got $version"
+}
+
+if [ "$1" = --check-o2 ]; then
+    infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    failed=0
+    (require_ext4 "$root/scratch"; check_scratch) || failed=2
+    (check_clickhouse "$root/tools/clickhouse") || failed=2
+    sh "$infra/provision_bog84_density.sh" --check "$root" || failed=2
+    [ "$failed" -eq 0 ] || exit "$failed"
+    printf 'Verified O2 scratch, ClickHouse and density bundle for UID 65532 under %s\n' "$root"
+    exit 0
+fi
+
+if [ "$1" != --scratch-only ]; then
+    [ -f "$1" ] && [ -r "$1" ] || fail "cannot read ClickHouse executable $1"
+fi
+
 if [ -e "$root" ]; then
     require_ext4 "$root"
 else
@@ -38,12 +65,7 @@ if [ -e "$root/scratch" ]; then
 fi
 install -d -m 0700 -o 65532 -g 65532 "$root/scratch"
 
-as_verifier() {
-    setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs "$@"
-}
-
-as_verifier sh -c 'p=$(mktemp -d "$1/.probe.XXXXXXXX") && rmdir "$p"' sh "$root/scratch" ||
-    fail "UID 65532 cannot create private scratch in $root/scratch"
+check_scratch
 
 if [ "$1" = --scratch-only ]; then
     printf 'Prepared ext4 scratch for UID 65532 at %s\n' "$root/scratch"
@@ -59,9 +81,6 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 2' HUP INT TERM
 chmod 0755 "$stage"
 install -m 0755 -o 0 -g 0 -- "$1" "$stage/clickhouse"
-version=$(as_verifier timeout -k 1s 5s "$stage/clickhouse" local --version) ||
-    fail "ClickHouse cannot start as UID 65532"
-printf '%s\n' "$version" | grep -Eq '(^|[^0-9.])26\.12\.1\.1370([^0-9.]|$)' ||
-    fail "expected ClickHouse 26.12.1.1370, got $version"
+check_clickhouse "$stage/clickhouse"
 mv -fT -- "$stage/clickhouse" "$root/tools/clickhouse"
 printf 'Prepared ext4 scratch and ClickHouse 26.12.1.1370 under %s\n' "$root"

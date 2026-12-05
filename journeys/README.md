@@ -226,9 +226,13 @@ Job for the qualified cluster. Set `BOG84_RETRY_NAMESPACE` to the destination
 namespace and, if necessary, `BOG84_RETRY_REPOSITORY` to a reachable Git
 endpoint serving the same branch and commit. If the verifier image was loaded
 locally in the source cluster, set `BOG84_RETRY_IMAGE` to a registry mirror
-with the original image digest. On the destination worker, run
-`infrastructure/provision_bog84_density.sh --check /srv/bog-84-workload` as
-root for O2/J3. Then check the destination cluster before submitting the retry.
+with the original image digest. For a combined O2/J2 and O2/J3 retry using
+the default mounts, run `sudo sh infrastructure/provision_bog84_o4.sh --check-o2`
+on the destination worker. It checks writable ext4 scratch and ClickHouse
+26.12.1.1370 as UID 65532 and verifies the density bundle checksums as that
+same UID. For O2/J3 only, use
+`sudo sh infrastructure/provision_bog84_density.sh --check /srv/bog-84-workload`.
+Then check the destination cluster before submitting the retry.
 
 ```sh
 KUBECONFIG="$qualified_kubeconfig" infrastructure/check_bog84_o4_job.sh --standalone --preflight "$retry_namespace"

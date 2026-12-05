@@ -306,7 +306,7 @@ class JourneysTest(unittest.TestCase):
                   "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "/obsolete/clickhouse"}
         original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
                               "limits": {"cpu": "1", "memory": "1Gi"}}
-        verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+        verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier@sha256:" + "a" * 64,
                             "env": [{"name": name, "value": value} for name, value in inputs.items()],
                             "resources": original_resources}
         init = {"name": "source-fetch", "image": "example.invalid/source-fetch", "resources": original_resources}
@@ -358,7 +358,9 @@ class JourneysTest(unittest.TestCase):
         })])
         env = {item["name"]: item["value"] for item in container["env"]}
         self.assertEqual(env, dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
-                                   KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse"))
+                                   KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+                                   KSLIP_PARAM_ARTIFACT_DIR="/bog-workload",
+                                   SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload"))
         # The image's kslip adapter copies these values over the Slipway aliases.
         env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
                     for name, value in env.items() if name.startswith("KSLIP_")})
@@ -382,6 +384,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(portable_inputs, dict(
             inputs, KSLIP_PARAM_REPOSITORY=repository, SLIPWAY_PARAM_REPOSITORY=repository,
             BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+            KSLIP_PARAM_ARTIFACT_DIR="/bog-workload", SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload",
         ))
         portable_inputs.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
                                 for name, value in portable_inputs.items() if name.startswith("KSLIP_")})
@@ -573,7 +576,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_standalone_patch_provisions_the_requested_journeys(self):
         ids = sorted(journeys.BOG84_O4_JOURNEYS)
         container = {
-            "name": "verify", "image": "example.invalid/pinned-verifier",
+            "name": "verify", "image": "example.invalid/pinned-verifier@sha256:" + "a" * 64,
             "env": [{"name": "SLIPWAY_PARAM_MODE", "value": "journeys"},
                     {"name": "SLIPWAY_PARAM_JOURNEYS", "value": ", ".join(ids)},
                     {"name": "SLIPWAY_PARAM_COMMIT", "value": "1" * 40}],
@@ -843,6 +846,12 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_native_o4_reaches_intake_and_raw_search_setup(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=sorted(journeys.BOG84_O4_JOURNEYS))
+
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux runner with four CPUs")
+    def test_bog84_native_o2_j2_reaches_indexed_comparison(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True,
+                                       selected_ids=[journeys.BOG84_RAW_SEARCH])
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
@@ -1177,6 +1186,59 @@ class JourneysTest(unittest.TestCase):
             with patch.object(journeys.shutil, "which", return_value=None):
                 with self.assertRaisesRegex(ValueError, "requires sha256sum on PATH"):
                     journeys.bog84_density_bundle(os.environ)
+
+    def test_bog84_o2_worker_preflight_checks_both_comparators(self):
+        base = Path(self.tmp.name).resolve()
+        infra = ROOT / "infrastructure"
+        tools = base / "tools"
+        tools.mkdir()
+        (base / "scratch").mkdir()
+        provisioner = base / "provision_bog84_o4.sh"
+        provisioner.write_text((infra / provisioner.name).read_text().replace(
+            "root=/srv/bog-84-workload", 'root="$(pwd -P)"'))
+        shutil.copy2(infra / "provision_bog84_density.sh", base)
+        shutil.copy2(ROOT / "journeys.py", base)
+        (base / "infrastructure").mkdir()
+        shutil.copy2(infra / "bog83_j1.py", base / "infrastructure")
+        base.chmod(0o755)
+        commands = {
+            "id": "echo 0",
+            "hostname": "echo bog-linux-01",
+            "findmnt": "echo ext4",
+            "setpriv": '[ "$1 $2 $3 $4" = "--reuid=65532 --regid=65532 --clear-groups --no-new-privs" ] || exit 3\n'
+                       'shift 4\nexec "$@"',
+            "timeout": 'shift 3\nexec "$@"',
+        }
+        for name, body in commands.items():
+            path = tools / name
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        command = ["sh", str(provisioner), "--check-o2"]
+        missing = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+        self.assertIn("ClickHouse cannot start as UID 65532", missing.stderr)
+        self.assertIn("O2/J3 density bundle", missing.stderr)
+        clickhouse = tools / "clickhouse"
+        clickhouse.write_text('#!/bin/sh\n[ "$*" = "local --version" ] || exit 3\necho 26.12.1.1370\n')
+        clickhouse.chmod(0o755)
+        density = base / "density"
+        density.mkdir()
+        (density / "clp").mkdir()
+        files = ("density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst")
+        wire = b"fixture\n"
+        for name in files:
+            (density / name).write_bytes(wire)
+        (density / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(wire).hexdigest()}  {name}\n" for name in files))
+        ready = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        self.assertIn("density.ndjson: OK", ready.stdout)
+        self.assertEqual(list((base / "scratch").iterdir()), [])
+        (density / "density.ndjson").write_bytes(b"corrupt\n")
+        corrupt = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(corrupt.returncode, 2, corrupt.stdout + corrupt.stderr)
+        self.assertIn("density.ndjson: FAILED", corrupt.stdout)
 
     def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
         directory = ROOT / "journeys"
