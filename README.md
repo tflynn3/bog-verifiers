@@ -157,6 +157,9 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 The [Job checker](infrastructure/check_bog84_o4_job.sh) also supports
 `--standalone --runtime NAMESPACE JOB` to verify the running pod's effective
 CPU quota, affinity, scratch filesystem, and tools.
+For managed O4 Jobs, set `artifact_dir=/bog-workload` and collect pod events,
+termination state, logs, and verdict artifacts after the run.
+[O4 evidence procedure](infrastructure/bog-8.4-o4-review.md#managed-o4-evidence)
 
 ## Default coverage
 

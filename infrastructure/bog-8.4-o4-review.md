@@ -1,7 +1,8 @@
 # Bog 8.4 O4 race review retry
 
-Apply [the review runner patch](codex-review-race-evidence.patch) from the root of
-`bog-factory`. After build and vet, the runner tests the exact reviewed Git
+Apply [the review runner patch](codex-review-race-evidence.patch) with
+`git apply` from the root of `bog-factory`. It was checked against factory
+revision `acdf71e5f3dee8c2ebb6c3dcc8fc43611b1a2965`. After build and vet, the runner tests the exact reviewed Git
 revision with `go test -race -json -count=1 -timeout=240s`. When the touched
 command package contains the O4 tests, the runner starts with
 `TestLiveIngestDuringArchiveReads` and
@@ -21,9 +22,10 @@ on the same native runner for each inconclusive full package. Approval of a Go c
 passing race evidence on the exact candidate. The parent results provide
 diagnostic context.
 
-For the historical #248 comparison, use clean detached checkouts of each pair
-on one configured native Linux runner. Pass the parent checkout as
-`review_parent` and the candidate checkout as `review_candidate`.
+For the historical #248 comparison, run the following from the patched factory
+checkout with `BOG_REPO` pointing to a local Bog repository containing the four
+revisions. The command uses clean detached checkouts and the same configured
+native Linux runner for each package and revision.
 
 | Candidate | First parent |
 | --- | --- |
@@ -31,19 +33,33 @@ on one configured native Linux runner. Pass the parent checkout as
 | `ffd5d6a64ed27bc9a77dbd1ad7c8148de996f626` | `2fc19f2e7da5858b864917d11ea2fbb4bcc3a3be` |
 
 ```sh
-PYTHONPATH=codex-mcp codex-mcp/.venv/bin/python - "$review_parent" "$review_candidate" <<'PY'
+PYTHONPATH=codex-mcp codex-mcp/.venv/bin/python - "$BOG_REPO" <<'PY'
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from server import _compare_review_race
 
-verdict, report = _compare_review_race(
-    Path(sys.argv[1]), Path(sys.argv[2]),
-    ["./cmd/bog", "./internal/httpapi", "./internal/wal"],
+source = Path(sys.argv[1]).resolve()
+pairs = (
+    ("4dbe68b12343471ebdd261a2078d03a179a0372e", "49c648a3294f7423b40a9efdbc2a5f55d6d91aa1"),
+    ("2fc19f2e7da5858b864917d11ea2fbb4bcc3a3be", "ffd5d6a64ed27bc9a77dbd1ad7c8148de996f626"),
 )
-print(verdict)
-print(report)
-sys.exit({"pass": 0, "fail": 1, "infrastructure": 2, "inconclusive": 3}[verdict])
+packages = ["./cmd/bog", "./internal/httpapi", "./internal/wal"]
+codes = {"pass": 0, "fail": 1, "infrastructure": 2, "inconclusive": 3}
+statuses = []
+with tempfile.TemporaryDirectory(prefix="review-history-") as directory:
+    parent, candidate = Path(directory) / "parent", Path(directory) / "candidate"
+    for checkout in (parent, candidate):
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", source, checkout], check=True)
+    for parent_sha, candidate_sha in pairs:
+        for checkout, sha in ((parent, parent_sha), (candidate, candidate_sha)):
+            subprocess.run(["git", "-C", checkout, "checkout", "-q", "--detach", sha], check=True)
+        verdict, report = _compare_review_race(parent, candidate, packages)
+        print(f"{candidate_sha} vs {parent_sha}: {verdict}\n{report}", flush=True)
+        statuses.append(codes[verdict])
+sys.exit(max(statuses))
 PY
 ```
 
@@ -55,6 +71,29 @@ stacks, report the active tests as leads and identify the missing evidence.
 Historical comparisons use the original revisions, including any fixture
 failures. For new revisions, the [#247 fixture patch](bog-8.4-linux-fixture.patch)
 shows how to use the traffic counter for the transferred-byte assertion.
+
+## Managed O4 evidence
+
+Use the existing [Job preflight](check_bog84_o4_job.sh) for the pinned verifier
+image and Bog SHA, four-CPU allocation, host-local ext4 workspace and pinned
+inputs. Set the managed verifier parameter `artifact_dir=/bog-workload` when
+submitting the workflow. The standalone `--prepare-o4` command sets this
+parameter on the retry manifest. Run `--runtime NAMESPACE JOB` while the
+verifier pod is running to check the effective CPU quota, mount and tools.
+
+Before Kubernetes removes the Job or its pods, collect the evidence with
+read access to the worker scratch directory. For a separate operator host, use
+a copy of the artifact directories announced in each verifier log.
+
+```sh
+infrastructure/collect_bog84_o4_job.sh NAMESPACE JOB evidence/JOB /srv/bog-84-workload/scratch
+```
+
+The collector saves Job and pod events, pod status (including termination
+details), verifier logs, the logged `BOG_RESULT`, and the original
+`artifacts/result.json` per pod. It checks report agreement against the
+container exit code. Pending pods, missing reports, and partial artifact
+uploads are visible in the collected evidence.
 
 ## Evidence recovered on 2026-12-05
 

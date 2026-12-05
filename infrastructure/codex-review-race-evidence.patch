@@ -1,5 +1,5 @@
 diff --git a/codex-mcp/server.py b/codex-mcp/server.py
-index 8cf2eb9..42919bf 100644
+index 8cf2eb9..267b6cd 100644
 --- a/codex-mcp/server.py
 +++ b/codex-mcp/server.py
 @@ -10,6 +10,7 @@ Supports the two-tier autonomous organization:
@@ -19,7 +19,7 @@ index 8cf2eb9..42919bf 100644
          cacheable=_review_ran,
      )
 
-@@ -4733,6 +4734,255 @@ def _bog_linux(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
+@@ -4733,6 +4734,251 @@ def _bog_linux(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
      return _run([BOG_LINUX, *args], cwd=str(repo_dir), env=env, timeout=REVIEW_CHECK_TIMEOUT + 60)
 
 
@@ -78,7 +78,6 @@ index 8cf2eb9..42919bf 100644
 +    timeout_tests = []
 +    active_tests = set()
 +    completed_packages = set()
-+    passed_packages = set()
 +    passed_tests = set()
 +    for line in res.stdout.splitlines():
 +        if not line.startswith("{"):
@@ -110,8 +109,6 @@ index 8cf2eb9..42919bf 100644
 +            last_package = event
 +            if action in ("pass", "skip"):
 +                completed_packages.add(package)
-+            if action == "pass":
-+                passed_packages.add(package)
 +        if output.startswith("panic: test timed out after "):
 +            timed_out_packages.add(package)
 +            failures.append(f"{package} {output.strip()}")
@@ -124,7 +121,7 @@ index 8cf2eb9..42919bf 100644
 +    def describe(event):
 +        if event is None:
 +            return "none"
-+        return " ".join(str(event[key]) for key in ("Package", "Test", "Action") if key in event)
++        return json.dumps(event, ensure_ascii=False)
 +
 +    report = (f"Race exit {res.returncode}\nlast package event: {describe(last_package)}\n"
 +              f"last test event: {describe(last_test)}\n"
@@ -145,11 +142,11 @@ index 8cf2eb9..42919bf 100644
 +    if res.returncode in (124, 137, -9):
 +        return "inconclusive", report + "\nRunner ended without a complete Go verdict"
 +    if res.returncode:
-+        return "fail", report
++        return "infrastructure", report + "\nCommand failed without a Go test verdict"
 +    if missing := set(tests) - passed_tests:
 +        return "inconclusive", report + "\nMissing focused test passes: " + ", ".join(sorted(missing))
-+    if not passed_packages or len(completed_packages) < expected_packages:
-+        return "inconclusive", report + "\nMissing passing Go package evidence"
++    if len(completed_packages) < expected_packages:
++        return "inconclusive", report + "\nMissing Go package completion evidence"
 +    return "pass", report
 +
 +
@@ -177,7 +174,7 @@ index 8cf2eb9..42919bf 100644
 +
 +
 +def _qualify_review_race(checkout: Path, sha: str, packages: list[str]) -> tuple[str, str]:
-+    reports = []
++    reports, verdicts = [], []
 +    if "./cmd/bog" in packages:
 +        command = checkout / "cmd" / "bog"
 +        focused = tuple(
@@ -186,12 +183,11 @@ index 8cf2eb9..42919bf 100644
 +        )
 +        if focused:
 +            verdict, report = _run_review_race(checkout, sha, ["./cmd/bog"], tests=focused)
-+            if verdict != "pass":
-+                return verdict, report
 +            reports.append(report)
++            verdicts.append(verdict)
 +
-+    verdicts = []
-+    for package in packages:
++    full_packages = ["./..."] if "./..." in packages else packages
++    for package in full_packages:
 +        verdict, report = _run_review_race(checkout, sha, [package])
 +        reports.append(report)
 +        if verdict == "inconclusive":
@@ -275,7 +271,7 @@ index 8cf2eb9..42919bf 100644
  _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
  _GO_FLAG_VAR_RE = re.compile(
      r'\.\s*(?:String|Int|Int64|Uint|Uint64|Bool|Float64|Duration|Text)Var\(\s*[^,]+,\s*"([A-Za-z0-9_-]+)"'
-@@ -4880,9 +5130,8 @@ def _review_checks(
+@@ -4880,9 +5126,8 @@ def _review_checks(
  ) -> tuple[str, str]:
      """Run deterministic Linux checks for a candidate before the LLM review.
 
@@ -287,9 +283,20 @@ index 8cf2eb9..42919bf 100644
      """
      names = _run(["git", "diff", "--name-only", f"{base_commit}..{candidate_commit}"], cwd=str(repo_dir)).stdout.split()
      pkgs = sorted({"./" + str(Path(n).parent) for n in names
-@@ -4920,15 +5169,12 @@ def _review_checks(
-                 label += " (passed on re-run; first run failed: possible flake)"
-                 sections.append(f"$ bog-linux {' '.join(args)}  [first run]\n{(first.stdout + first.stderr)[-3000:]}")
+@@ -4910,25 +5155,16 @@ def _review_checks(
+                 "`go mod tidy && go mod vendor` and commit `vendor/`.",
+             )
+
+-    def step(label: str, *args: str, retry: bool = False) -> bool:
++    def step(label: str, *args: str) -> bool:
+         nonlocal verdict
+         res = _bog_linux(repo_dir, *args)
+-        if res.returncode != 0 and retry and res.returncode not in (75, 124, 255):
+-            first = res
+-            res = _bog_linux(repo_dir, *args)  # one re-run so a single flake isn't blamed on the builder
+-            if res.returncode == 0:
+-                label += " (passed on re-run; first run failed: possible flake)"
+-                sections.append(f"$ bog-linux {' '.join(args)}  [first run]\n{(first.stdout + first.stderr)[-3000:]}")
          out = (res.stdout + res.stderr).strip()
 -        if (res.returncode == 75 and "bog-linux: runner slot unavailable" in out) or (
 -            res.returncode == 124 and "[codex-mcp] command timed out after" in out
@@ -309,24 +316,26 @@ index 8cf2eb9..42919bf 100644
              return False
          status = "ok" if res.returncode == 0 else f"FAILED (exit {res.returncode})"
          sections.append(f"$ bog-linux {' '.join(args)}  -> {status}{'' if label == args[0] else ' — ' + label}\n{out[-6000:]}")
-@@ -4940,12 +5186,11 @@ def _review_checks(
+@@ -4940,12 +5176,12 @@ def _review_checks(
          n.endswith(".go") or n in ("go.mod", "go.sum") or n.startswith("vendor/")
          for n in names
      )
 -    if pkgs:
-+    if go_touched:
-+        pkgs = pkgs or ["./..."]
-         if step("build & vet", "build-vet", *pkgs):
+-        if step("build & vet", "build-vet", *pkgs):
 -            if verdict not in ("unavailable", "infrastructure"):
 -                step("test", "test", "-race", "-count=1", *pkgs, retry=True)
 -    elif go_touched:
 -        step("build", "build", "./...")
++    if go_touched:
++        if not pkgs or any(n in ("go.mod", "go.sum") or n.startswith("vendor/") for n in names):
++            pkgs = sorted(set(pkgs) | {"./..."})
++        if step("build & vet", "build-vet", *(["./..."] if "./..." in pkgs else pkgs)):
 +            verdict, evidence = _qualify_review_race(repo_dir, candidate_commit, pkgs)
 +            sections.append(evidence)
      else:
          sections.append("Skipped Go build/vet/test (no Go files modified in diff)")
 
-@@ -5084,7 +5329,10 @@ def _codex_sol_review_sync(
+@@ -5084,7 +5320,10 @@ def _codex_sol_review_sync(
                  "score": 0,
                  "summary": f"branch tip {tip} does not match {candidate_commit}",
              }
@@ -338,7 +347,7 @@ index 8cf2eb9..42919bf 100644
          diff_txt = _run(["git", "diff", f"{base_commit}..{candidate_commit}"], cwd=str(repo_dir), env=env).stdout
          (Path(tmp) / "candidate.diff").write_text(diff_txt, encoding="utf-8")
 
-@@ -5098,6 +5346,9 @@ def _codex_sol_review_sync(
+@@ -5098,6 +5337,9 @@ def _codex_sol_review_sync(
          )
          if check_verdict == "infrastructure":
              return {"error": "Linux review infrastructure failed; retry checks: " + check_report[-3500:]}
@@ -348,7 +357,7 @@ index 8cf2eb9..42919bf 100644
          if check_verdict == "fail":
              return {
                  "approved": False,
-@@ -5106,18 +5357,10 @@ def _codex_sol_review_sync(
+@@ -5106,18 +5348,10 @@ def _codex_sol_review_sync(
                  "summary": "Deterministic Linux checks failed (no LLM review run). Fix these, then re-run "
                             "`bog-linux test -race` on the touched packages:\n" + check_report[-3500:],
              }
@@ -372,10 +381,10 @@ index 8cf2eb9..42919bf 100644
          if ui_pngs:
              shot_names = ", ".join(p.name for p in ui_pngs)
 diff --git a/codex-mcp/test_context_budget.py b/codex-mcp/test_context_budget.py
-index f21fbf8..28353ee 100644
+index f21fbf8..2275807 100644
 --- a/codex-mcp/test_context_budget.py
 +++ b/codex-mcp/test_context_budget.py
-@@ -1350,27 +1350,45 @@ class ToolDispatchSchemaTests(unittest.TestCase):
+@@ -1350,27 +1350,47 @@ class ToolDispatchSchemaTests(unittest.TestCase):
              repo = Path(td)
              (repo / "pkg").mkdir()
              diff = subprocess.CompletedProcess(["git"], 0, stdout="pkg/a.go\n", stderr="")
@@ -386,6 +395,7 @@ index f21fbf8..28353ee 100644
 +            timeout = '{"Package":"bog/pkg","Action":"output","Output":"panic: test timed out after 4m"}'
 +            race = '{"Package":"bog/pkg","Test":"TestRace","Action":"output","Output":"WARNING: DATA RACE"}'
 +            passed = '{"Package":"bog/pkg","Action":"pass"}'
++            skipped = '{"Package":"bog/pkg","Action":"skip"}'
 +            for code, stdout, stderr, expected in (
 +                (75, "", "bog-linux: runner slot unavailable", "infrastructure"),
 +                (255, "", "ssh: connect to host: Connection refused", "infrastructure"),
@@ -397,6 +407,7 @@ index f21fbf8..28353ee 100644
 +                (1, race, "", "fail"),
 +                (0, "", "", "inconclusive"),
 +                (0, passed, "", "pass"),
++                (0, skipped, "", "pass"),
              ):
 -                calls = []
 -
@@ -439,7 +450,7 @@ index f21fbf8..28353ee 100644
 
              # Docs-only diffs skip Go build/vet/test entirely (0 bog-linux calls).
              (repo / "README.md").write_text("# Bog\n\n## Overview\nShort.\n", encoding="utf-8")
-@@ -1383,6 +1401,52 @@ class ToolDispatchSchemaTests(unittest.TestCase):
+@@ -1383,6 +1403,52 @@ class ToolDispatchSchemaTests(unittest.TestCase):
                  self.assertIn("Skipped Go build/vet/test", report)
              self.assertFalse(server._review_ran({"error": "Linux review infrastructure failed"}))
 

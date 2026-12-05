@@ -83,8 +83,10 @@ journey_params='
     def o2_retry($ids):
         any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
         all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3");
+    def o4_selected($ids):
+        any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
     def o4_retry($ids):
-        any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
+        o4_selected($ids) and
         all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2");
     def ext4_workspace($ids; $host):
         local_intake($ids; $host) or ($ids | index("bog/8.4/O4/J1")) != null;
@@ -229,6 +231,12 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
+        if $prepare == "o4" then
+            (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
+                (map(select(.name != "KSLIP_PARAM_ARTIFACT_DIR" and .name != "SLIPWAY_PARAM_ARTIFACT_DIR")) +
+                 [{name: "KSLIP_PARAM_ARTIFACT_DIR", value: "/bog-workload"},
+                  {name: "SLIPWAY_PARAM_ARTIFACT_DIR", value: "/bog-workload"}])
+        else . end |
         if $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env | journeys($env) as $ids |
@@ -289,6 +297,12 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true and .subPathExpr == null) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
+    (if o4_selected($ids) then
+        ($verify.image | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
+        (($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
+            | test("^[0-9a-f]{40}$")) and
+        param($env; "ARTIFACT_DIR") == "/bog-workload"
+     else true end) and
     (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then density_mounted($verify; $density) else true end) and
     (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
@@ -312,6 +326,11 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
         location=$job
     fi
     echo "Job $location lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4." >&2
+    if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
+        .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
+    ' >/dev/null; then
+        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir=/bog-workload." >&2
+    fi
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec as $pod |
         ($pod.containers[] | select(.name == "verify")) as $verify |
