@@ -137,7 +137,7 @@ and sets `KSLIP_PARAM_BOG84_CLICKHOUSE=/bog-tools/clickhouse` when there is
 no explicit comparator parameter. The runner forwards the path
 as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
-A configured workspace must be writable. Local O1/J3 checks the filesystem
+A configured workspace must be writable. Local O1/J3 and O4/J1 check the filesystem
 before starting the frozen script. Managed Jobs require the mounted
 `/bog-workload`, an explicitly configured workspace, or a runner-provisioned
 `TMPDIR` on ext4 when the workload mount is missing, unwritable, or on
@@ -241,12 +241,12 @@ containers, match each container's CPU and memory requests
 to its limits for Guaranteed QoS. For controller-generated Jobs, deploy the
 patched controller so newly created Jobs receive the provisioning.
 
-Export the failed O4 Job and use `--prepare-o4` to patch and validate a fresh
-standalone retry manifest.
+Use `--prepare-o4` to read the failed Job from the current cluster and generate
+a validated standalone retry manifest. The command only reads the live Job.
+An exported Job file is also accepted.
 
 ```sh
-kubectl -n kagent get job "$failed_o4_job" -o json > failed-o4.json
-infrastructure/check_bog84_o4_job.sh --prepare-o4 failed-o4.json > retry-o4.json
+infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent "$failed_o4_job" > retry-o4.json
 ```
 
 The retry keeps the pinned verifier image, candidate and selected O4 journeys.

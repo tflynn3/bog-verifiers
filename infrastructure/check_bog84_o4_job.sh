@@ -7,6 +7,7 @@ rollout=false
 standalone=false
 manifest=false
 prepare=
+source_namespace=
 if [ "${1:-}" = --standalone ]; then
     standalone=true
     shift
@@ -15,8 +16,12 @@ if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
 fi
+if [ "$#" -eq 3 ] && [ "$1" = --prepare-o4 ] && ! "$runtime" && ! "$standalone"; then
+    source_namespace=$2
+    set -- "$1" "$3"
+fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 --prepare-o4 NAMESPACE JOB" >&2
     exit 2
 fi
 
@@ -122,8 +127,14 @@ if [ -n "$prepare" ]; then
     esac
     # A saved Job may include server identity and a selector tied to its old UID.
     # Keep the pinned image, verifier parameters and source-fetch configuration.
-    patched=$(kubectl patch --local --type=strategic -f "$job" \
-        --patch-file "$infra/$patch" -o json) || exit 2
+    if [ -n "$source_namespace" ]; then
+        original=$(kube -n "$source_namespace" get job -o json -- "$job") || exit 2
+        patched=$(printf '%s\n' "$original" | kubectl patch --local --type=strategic -f - \
+            --patch-file "$infra/$patch" -o json) || exit 2
+    else
+        patched=$(kubectl patch --local --type=strategic -f "$job" \
+            --patch-file "$infra/$patch" -o json) || exit 2
+    fi
     job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" "$journey_params"'
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],

@@ -246,9 +246,29 @@ class JourneysTest(unittest.TestCase):
         command = [checker, "--prepare-o4", str(source)]
         proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
         retry = json.loads(proc.stdout)
+        kubectl = source.parent / "kubectl"
+        kubectl.write_text(dedent("""\
+            #!/bin/sh
+            case "$*" in
+                "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
+                "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
+                *) exit 99 ;;
+            esac
+            """))
+        kubectl.chmod(0o755)
+        kube_env = dict(os.environ, PATH=f"{source.parent}{os.pathsep}{os.environ['PATH']}",
+                        FAILED_JOB=str(source), REAL_KUBECTL=shutil.which("kubectl"))
+        live_command = [checker, "--prepare-o4", "kagent"]
+        live = subprocess.run([*live_command, "o4-old"], env=kube_env, check=True,
+                              capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(live.stdout), retry)
+        missing = subprocess.run([*live_command, "unavailable"], env=kube_env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
         self.assertEqual(retry["metadata"], {"generateName": "bog84-o4-retry-", "namespace": "kagent", "labels": {}})
         self.assertNotIn("selector", retry["spec"])
-        pod = retry["spec"]["template"]["spec"]
+        pod = json.loads(live.stdout)["spec"]["template"]["spec"]
         [container] = pod["containers"]
         self.assertEqual(container["image"], verify_container["image"])
         self.assertEqual(container["resources"], {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
@@ -607,8 +627,11 @@ class JourneysTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_intake_with_managed_tmpdir(self):
-        self.check_bog84_workload_setup((("native", 0),), native=True, selected_ids=[journeys.BOG84_INTAKE],
-                                       managed_tmpdir=True)
+        self.check_bog84_workload_setup((("native", 0),), native=True,
+                                       selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"], managed_tmpdir=True)
+
+    def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir=True)
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=False):
@@ -866,7 +889,7 @@ class JourneysTest(unittest.TestCase):
         registry = journeys.load_registry(directory)
         ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
         missing = str(Path(self.tmp.name) / "missing-workload")
-        with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": missing, "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
+        with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": missing, "KSLIP_RUN_UID": "benchmark-job"}, clear=True), \
              patch.object(journeys.subprocess, "run") as child:
             results = journeys.run_journeys(ids, registry, self.binary, directory=directory, timeout=5)
         child.assert_not_called()

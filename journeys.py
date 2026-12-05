@@ -178,7 +178,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
-    bog84_local_intake = journey_id == BOG84_INTAKE and bog84_local
+    bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     extra = {"host": host} if observed else {}
     try:
         if bog84_local_intake:
@@ -293,7 +293,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                               f"missing denominators={missing}")
             return result
         diagnostic = f"journey harness exited {proc.returncode}: {message}"
-        if journey_id == BOG84_INTAKE and "requires ext4 workspace" in message:
+        if bog84_local_intake and "requires ext4 workspace" in message:
             diagnostic += ("; mount the bog-84-workload scratch volume on bog-linux-01 "
                            f"or set {BOG84_WORKDIR_PARAM} to a writable ext4 directory")
         if bog84_local and BOG84_O4_CPU_ERROR in message:
