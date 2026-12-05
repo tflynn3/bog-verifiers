@@ -152,6 +152,9 @@ def bog84_intake_workspace(work=None):
             roots.append(Path(work))
         if not managed:
             roots.append(Path(tempfile.gettempdir()))
+        artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
+        if artifact_dir:
+            roots.append(Path(artifact_dir))
     checked = []
     for path in dict.fromkeys(roots):
         try:
@@ -201,7 +204,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
                       f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a writable ext4 "
                       f"directory via {BOG84_WORKDIR_PARAM}, the runner's temporary directory, "
-                      "or the verifier workspace")
+                      "the verifier workspace, or the configured artifact directory")
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:

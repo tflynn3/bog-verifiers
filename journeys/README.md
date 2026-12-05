@@ -140,8 +140,10 @@ runner creates a private directory for each journey under the mounted path.
 A configured workspace must be writable. Local O1/J3 and O4/J1 check the filesystem
 before starting the frozen script. When there is no explicit workdir, managed
 Jobs try `BOG84_O4_WORKLOAD`, `/bog-workload`, the runner's `TMPDIR`, `TMP`, or
-`TEMP`, and the verifier workspace in that order. Each directory must be
-writable and on ext4.
+`TEMP`, the verifier workspace, and the configured `ARTIFACT_DIR` in that order.
+The artifact directory can serve as scratch when it is already mounted on ext4
+and writable by UID 65532. The runner removes the private journey directory
+after execution. Each candidate directory must be writable and on ext4.
 An explicit workdir must itself qualify. The runner accepts
 `KSLIP_PARAM_BOG84_WORKDIR` and `KSLIP_PARAM_BOG84_HOST` as aliases for the
 corresponding Slipway parameters.

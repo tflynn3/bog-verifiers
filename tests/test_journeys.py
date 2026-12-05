@@ -884,6 +884,21 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        managed_tmpdir="TMP")
 
+    def test_bog84_local_intake_uses_ext4_artifact_mount_when_workload_mount_is_missing(self):
+        self.check_bog84_workload_setup((("400000", 4),),
+                                       selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"],
+                                       managed_artifact_dir=True)
+
+    def test_bog84_local_intake_rejects_overlay_artifact_mount(self):
+        artifact = Path(self.tmp.name).resolve()
+        env = {"SLIPWAY_RUN_UID": "benchmark-job", "SLIPWAY_PARAM_ARTIFACT_DIR": str(artifact)}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", artifact / "absent"), \
+             patch.object(journeys.subprocess, "check_output", return_value="overlay"):
+            with self.assertRaisesRegex(ValueError, "requires writable ext4 workspace") as error:
+                journeys.bog84_intake_workspace()
+        self.assertIn(f"{artifact} is overlay", str(error.exception))
+
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
     def test_bog84_native_intake_with_managed_tmp(self):
@@ -905,7 +920,7 @@ class JourneysTest(unittest.TestCase):
         )
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
-                                   managed_tmpdir=None, managed_workdir=False):
+                                   managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -1009,6 +1024,9 @@ class JourneysTest(unittest.TestCase):
             env[managed_tmpdir] = str(workload)
         if managed_workdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="")
+        if managed_artifact_dir:
+            env.update(BOG84_O4_WORKLOAD="", TMPDIR="", TMP="", TEMP="",
+                       SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR=str(workload))
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
