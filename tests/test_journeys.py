@@ -65,10 +65,19 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(bad, ["bog/O1/J1"])
 
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
+        self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
+
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_o4_native_cpu_and_workspace_smoke(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True)
+
+    def check_bog84_workload_setup(self, cpu_cases, *, native=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
         smoke = dedent("""
+            from contextlib import ExitStack
             import os
             from pathlib import Path
             import runpy
@@ -100,19 +109,25 @@ class JourneysTest(unittest.TestCase):
             quota = Mock()
             quota.exists.return_value = True
             quota.read_text.return_value = f"{limit} 100000"
-            allowed = [2, 4, 6, 8, 10][:int(affinity_count)]
+            native = limit == "native"
+            allowed = sorted(os.sched_getaffinity(0)) if native else [2, 4, 6, 8, 10][:int(affinity_count)]
             sys.argv = [script, *args]
-            with patch.object(bench, "Path", return_value=quota), \
-                 patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True), \
-                 patch.object(os, "sched_setaffinity", create=True) as affinity, \
-                 patch.object(bench, "mixed", side_effect=begin_intake), \
-                 patch.object(bench, "shell", return_value=b"ext4"), \
+            with ExitStack() as cpu_mocks, patch.object(bench, "mixed", side_effect=begin_intake), \
                  patch.object(bench, "bundled", side_effect=begin_search), \
                  patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01"}):
+                if not native:
+                    cpu_mocks.enter_context(patch.object(bench, "Path", return_value=quota))
+                    cpu_mocks.enter_context(patch.object(os, "sched_getaffinity", return_value=set(allowed), create=True))
+                    affinity = cpu_mocks.enter_context(patch.object(os, "sched_setaffinity", create=True))
+                    cpu_mocks.enter_context(patch.object(bench, "shell", return_value=b"ext4"))
                 try:
                     runpy.run_path(script, run_name="__main__")
                 except SystemExit:
-                    if limit == "400000" and len(allowed) >= 4:
+                    if native:
+                        assert len(allowed) >= 4
+                        assert sorted(os.sched_getaffinity(0)) == allowed[:4]
+                        assert os.environ["GOMAXPROCS"] == "4"
+                    elif limit == "400000" and len(allowed) >= 4:
                         affinity.assert_called_once_with(0, [2, 4, 6, 8])
                         assert os.environ["GOMAXPROCS"] == "4"
                     else:
@@ -120,13 +135,14 @@ class JourneysTest(unittest.TestCase):
                     raise
             """)
         outcomes = {"O4/J1": "O4/J1 reached mixed Loghub intake setup",
-                    "O4/J2": "O4/J2 reached raw-search comparator setup",
-                    "O2/J2": "O2/J2 reached mixed Loghub search setup"}
+                    "O4/J2": "O4/J2 reached raw-search comparator setup"}
+        if not native:
+            outcomes["O2/J2"] = "O2/J2 reached mixed Loghub search setup"
         run = subprocess.run
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()
         ids = [f"bog/8.4/{suffix}" for suffix in outcomes]
-        for limit, affinity_count in (("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)):
+        for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
                     return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
@@ -147,7 +163,7 @@ class JourneysTest(unittest.TestCase):
                     if limit == "100000":
                         self.assertIn("cgroup CPU quota is 100000/100000", diagnostic)
                         self.assertIn("patched kslip controller", diagnostic)
-                    elif affinity_count < 4:
+                    elif limit != "native" and affinity_count < 4:
                         self.assertIn("affinity exposes 3", diagnostic)
                         self.assertIn("CPU Manager assignment", diagnostic)
                     else:

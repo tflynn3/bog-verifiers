@@ -1,20 +1,38 @@
 #!/bin/sh
-# Check the live rollout and generated Job without starting a benchmark.
+# Check the live rollout and optionally a generated Job without starting a benchmark.
 set -eu
 
 if [ "$#" -ne 2 ]; then
-    echo "usage: $0 NAMESPACE JOB" >&2
+    echo "usage: $0 NAMESPACE JOB | $0 --preflight NAMESPACE" >&2
     exit 2
 fi
 
 namespace=$1
 job=$2
+if [ "$1" = --preflight ]; then
+    namespace=$2
+    job=
+fi
 failed=0
 kube() {
     kubectl --request-timeout=5s "$@"
 }
 
 kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
+if ! image=$(kube -n kslip-system get deployment kslip-controller \
+    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
+    failed=1
+fi
+case "$image" in
+    ""|ghcr.io/kslip-dev/kslip:v0.3.1)
+        echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
+        failed=1
+        ;;
+esac
+if [ -n "${BOG84_KSLIP_IMAGE:-}" ] && [ "$image" != "$BOG84_KSLIP_IMAGE" ]; then
+    echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
+    failed=1
+fi
 if ! kube get node bog-linux-01 -o json | jq -e '
     .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True")
 ' >/dev/null; then
@@ -27,7 +45,16 @@ if ! kube -n "$namespace" get pvc bog-84-workload -o json |
     failed=1
 fi
 
-if ! kube -n "$namespace" get job "$job" -o json | jq -e '
+if [ -z "$job" ]; then
+    [ "$failed" -eq 0 ] || exit 2
+    echo "Controller rollout, worker and claim checked in $namespace. Check the generated Job after submission."
+    exit 0
+fi
+
+if ! job_spec=$(kube -n "$namespace" get job "$job" -o json); then
+    exit 2
+fi
+if ! printf '%s\n' "$job_spec" | jq -e '
     .spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify.env | map({key: .name, value: .value}) | from_entries) as $env |
@@ -58,9 +85,11 @@ if ! kube -n "$namespace" get job "$job" -o json | jq -e '
          else true end)
      else true end)
 ' >/dev/null; then
-    image=$(kube -n kslip-system get deployment kslip-controller \
-        -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}') || image=unknown
-    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning. Controller image: ${image:-unknown}. Inspect the patched rollout and check a newly created Job." >&2
+    cpu=$(printf '%s\n' "$job_spec" | jq -r '
+        .spec.template.spec.containers[] | select(.name == "verify") |
+        "request=\(.resources.requests.cpu // "unset") limit=\(.resources.limits.cpu // "unset")"
+    ')
+    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (CPU ${cpu:-unknown}; expected request=4 limit=4). Controller image: ${image:-unknown}. Check a newly created Job after the patched rollout." >&2
     failed=1
 fi
 

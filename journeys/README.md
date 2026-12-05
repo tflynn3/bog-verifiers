@@ -125,21 +125,32 @@ and sets `KSLIP_PARAM_BOG84_CLICKHOUSE=/bog-tools/clickhouse` when there is
 no explicit comparator parameter. The verifier adapter forwards the path
 as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
-A missing or unwritable mount produces an infrastructure error. Confirm the
-claim is Bound, then use a new workflow run to pick up the controller change.
-Check the new Job against the live cluster with kubectl and jq.
+A missing or unwritable mount produces an infrastructure error. Run the
+preflight in the cluster that creates the verifier Jobs, with
+`patched_controller_image` set to the image reference rolled out above.
+Then submit a new workflow run and check its generated Job.
 
 ```sh
+BOG84_KSLIP_IMAGE="$patched_controller_image" infrastructure/check_bog84_o4_job.sh --preflight kagent
 infrastructure/check_bog84_o4_job.sh kagent "$job"
 ```
 
-The check verifies the rollout, Job resources, worker and bound claim.
-A healthy stock controller rollout can still generate a one-CPU Job.
+The Job check verifies resources, worker and bound claim. A one-CPU Job
+reports its actual CPU request and limit and exits with status 2.
 The running pod should report `Guaranteed` in `status.qosClass` and expose
 at least four CPUs in `Cpus_allowed_list` in `/proc/self/status`. On
 cgroup v2 the verifier's `/sys/fs/cgroup/cpu.max` must expose a finite
 quota of at least four CPUs or report `max`. The frozen journeys check
 the visible CPU quota and affinity before starting their workloads.
+
+To smoke test the two frozen O4 entry points on the existing Linux runner,
+run this from the verifier checkout. It runs the real affinity and workspace
+checks and stops at intake or comparator setup before running either benchmark.
+
+```sh
+bog-linux run -- env BOG84_NATIVE_SMOKE=1 python3 -B -m unittest \
+  tests.test_journeys.JourneysTest.test_bog84_o4_native_cpu_and_workspace_smoke
+```
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
