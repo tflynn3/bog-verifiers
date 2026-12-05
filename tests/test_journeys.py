@@ -1319,7 +1319,9 @@ class JourneysTest(unittest.TestCase):
                                              "KSLIP_PARAM_BOG84_HOST": host,
                                              "KSLIP_PARAM_BOG84_WORKDIR": configured}), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
+                     patch.object(journeys, "BOG84_WORKER_SCRATCH", absent), \
                      patch.object(journeys, "BOG84_DEFAULT_TMP", absent), \
+                     patch.object(journeys, "BOG84_VAR_TMP", absent), \
                      patch.object(journeys.subprocess, "check_output", return_value=filesystem) as probe, \
                      patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
                     [result] = journeys.run_journeys([journeys.BOG84_INTAKE], registry, self.binary,
@@ -1343,6 +1345,7 @@ class JourneysTest(unittest.TestCase):
         work.mkdir()
         with patch.dict(os.environ, {"KSLIP_RUN_UID": "benchmark-job", "TMPDIR": str(work)}, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", base / "absent"), \
+             patch.object(journeys, "BOG84_WORKER_SCRATCH", base / "absent"), \
              patch.object(journeys, "BOG84_DEFAULT_TMP", base), \
              patch.object(journeys.subprocess, "check_output", side_effect=["overlay", "ext4"]) as probe:
             with journeys.bog84_intake_workspace(work) as scratch:
@@ -1413,6 +1416,18 @@ class JourneysTest(unittest.TestCase):
                                        job_env={"KSLIP_RUN_UID": "", "SLIPWAY_RUN_UID": ""},
                                        managed_tmpdir="TMP")
 
+    def test_bog84_o1_j3_reaches_intake_with_ext4_runner_fallback(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for fallback in ("BOG84_WORKER_SCRATCH", "BOG84_VAR_TMP"):
+            with self.subTest(fallback=fallback):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),),
+                    native=native, selected_ids=[journeys.BOG84_INTAKE],
+                    job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": "",
+                             "SLIPWAY_PARAM_ARTIFACT_DIR": "", "KSLIP_PARAM_ARTIFACT_DIR": ""},
+                    fallback=fallback,
+                )
+
     def test_bog84_local_intake_uses_ext4_artifact_mount_when_workload_mount_is_missing(self):
         self.check_bog84_workload_setup((("400000", 4),),
                                        selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"],
@@ -1470,7 +1485,7 @@ class JourneysTest(unittest.TestCase):
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
-                                   standard_mount=False):
+                                   standard_mount=False, fallback=None):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -1553,6 +1568,7 @@ class JourneysTest(unittest.TestCase):
                     "O4/J1": "O4/J1 reached mixed Loghub intake setup",
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
+        check_output = subprocess.check_output
         workload = Path(self.tmp.name).resolve() / "workload"
         workload.mkdir(exist_ok=True)
         ids = selected_ids or [f"bog/8.4/{suffix}" for suffix in outcomes]
@@ -1590,11 +1606,14 @@ class JourneysTest(unittest.TestCase):
                 def filesystem(command, **kwargs):
                     self.assertEqual(command[:5], ["findmnt", "-n", "-o", "FSTYPE", "--target"])
                     qualified = Path(os.environ["EXPECTED_SCRATCH_ROOT"])
-                    return "ext4\n" if Path(command[-1]) == qualified else "overlay\n"
+                    if Path(command[-1]) != qualified:
+                        return "overlay\n"
+                    return check_output(command, **kwargs) if native else "ext4\n"
 
-                filesystem_probe = (nullcontext() if native else
+                filesystem_probe = (nullcontext() if native and not fallback else
                                     patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
-                with filesystem_probe, patch.dict(os.environ, env), \
+                fallback_mount = patch.object(journeys, fallback, workload) if fallback else nullcontext()
+                with filesystem_probe, fallback_mount, patch.dict(os.environ, env), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload if standard_mount else workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \

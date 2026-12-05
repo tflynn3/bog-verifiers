@@ -96,6 +96,9 @@ at `/bog-workload`. The patched controller sets `BOG84_WORKDIR` to that
 mount unless the Job supplies an explicit override. It also sets `TMPDIR`
 to the mount for subprocesses that allocate temporary files. An override of
 `BOG84_WORKDIR` must point to writable ext4 in the pod.
+With no explicit override, the runner also checks the worker's provisioned
+`/srv/bog-84-workload/scratch` directory and the standard Linux temporary
+directories. Each fallback must support creating private scratch on ext4.
 
 Managed runs require the patched kslip controller described below. To
 prepare a retry from an existing Job and check the destination cluster, run

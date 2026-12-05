@@ -46,7 +46,9 @@ BOG84_HOST_PARAM = "SLIPWAY_PARAM_BOG84_HOST"
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 BOG84_WORKLOAD_MOUNT = Path("/bog-workload")
+BOG84_WORKER_SCRATCH = Path("/srv/bog-84-workload/scratch")
 BOG84_DEFAULT_TMP = Path("/tmp")
+BOG84_VAR_TMP = Path("/var/tmp")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
@@ -152,8 +154,9 @@ def bog84_intake_workspace(work=None):
         artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
         if artifact_dir:
             roots.append(Path(artifact_dir))
-        # Probe Linux's default independently of any overlay TMPDIR.
-        roots.append(BOG84_DEFAULT_TMP)
+        # Native workers can expose the provisioner's scratch directly. Probe
+        # Linux's standard temporary directories independently of overlay TMPDIR.
+        roots.extend((BOG84_WORKER_SCRATCH, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
     checked = []
     for path in dict.fromkeys(roots):
         try:
