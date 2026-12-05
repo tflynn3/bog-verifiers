@@ -111,7 +111,7 @@ class JourneysTest(unittest.TestCase):
             self.assertIn(diagnostic, result["diagnostic"])
 
     @unittest.skipUnless(shutil.which("timeout"), "requires GNU timeout for verify.sh")
-    def test_kslip_o2_job_inputs_reach_journeys_profile(self):
+    def test_kslip_job_inputs_reach_journeys_profile(self):
         base = Path(self.tmp.name)
         repo = base / "source"
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
@@ -119,7 +119,6 @@ class JourneysTest(unittest.TestCase):
             ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "commit", "-qm", "fixture", "--allow-empty"], check=True,
         )
-        ids = f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}"
         commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         shutil.copy2(ROOT / "verify.sh", base)
         (base / "verify.py").write_text(dedent("""\
@@ -127,7 +126,13 @@ class JourneysTest(unittest.TestCase):
             import sys
             from pathlib import Path
 
-            if sys.argv[1] != "--report":
+            if sys.argv[1] == "--report":
+                if os.environ.get("KSLIP_PARAM_ARTIFACT_DIR"):
+                    assert os.environ["SLIPWAY_PARAM_ARTIFACT_DIR"] == os.environ["KSLIP_PARAM_ARTIFACT_DIR"]
+                    artifacts = Path(sys.argv[2]) / "artifacts"
+                    artifacts.mkdir()
+                    (artifacts / "result.json").write_text(os.environ["SLIPWAY_PARAM_JOURNEYS"])
+            else:
                 _, checkout, work, sha, profile = sys.argv
                 assert profile == "journeys"
                 assert sha == os.environ["KSLIP_PARAM_COMMIT"]
@@ -138,9 +143,22 @@ class JourneysTest(unittest.TestCase):
         env = {name: value for name, value in os.environ.items()
                if not name.startswith(("SLIPWAY_", "KSLIP_"))}
         env.update(KSLIP_PARAM_MODE="journeys", KSLIP_PARAM_REPOSITORY=str(repo),
-                   KSLIP_PARAM_COMMIT=commit, KSLIP_PARAM_JOURNEYS=ids)
-        proc = subprocess.run([str(base / "verify.sh")], env=env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                   KSLIP_PARAM_COMMIT=commit)
+        artifact_dir = base / "workload"
+        artifact_dir.mkdir()
+        for ids, extra in (
+            ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY], {}),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {"KSLIP_PARAM_ARTIFACT_DIR": str(artifact_dir)}),
+        ):
+            with self.subTest(ids=ids):
+                selected = ",".join(ids)
+                proc = subprocess.run([str(base / "verify.sh")],
+                                      env=dict(env, KSLIP_PARAM_JOURNEYS=selected, **extra),
+                                      capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                if extra:
+                    [report] = artifact_dir.glob("bog-verify-*/result.json")
+                    self.assertEqual(report.read_text(), selected)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o1_intake_job_patch_provisions_the_frozen_entry_point(self):
@@ -571,6 +589,11 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
                                  "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], inputs["SLIPWAY_PARAM_BOG84_CLICKHOUSE"])
+                if not custom_tool:
+                    env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                                for name, value in env.items() if name.startswith("KSLIP_")})
+                    quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
+                    self.check_bog84_workload_setup(((quota, 4),), selected_ids=[selected], job_env=env)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):

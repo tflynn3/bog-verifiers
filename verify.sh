@@ -94,6 +94,7 @@ if [ -z "$repository$branch$expected" ]; then
 fi
 if [ "$profile" = journeys ]; then
   export SLIPWAY_PARAM_JOURNEYS=${SLIPWAY_PARAM_JOURNEYS:-${KSLIP_PARAM_JOURNEYS:-}}
+  export SLIPWAY_PARAM_ARTIFACT_DIR=${SLIPWAY_PARAM_ARTIFACT_DIR:-${KSLIP_PARAM_ARTIFACT_DIR:-}}
 fi
 for tool in git go grep python3 timeout; do
   command -v "$tool" >/dev/null || infra "missing verifier tool: $tool"

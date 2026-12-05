@@ -76,8 +76,8 @@ shows how to use the traffic counter for the transferred-byte assertion.
 
 Use the existing [Job preflight](check_bog84_o4_job.sh) for the pinned verifier
 image and Bog SHA, four-CPU allocation, host-local ext4 workspace and pinned
-inputs. Set the managed verifier parameter `artifact_dir=/bog-workload` when
-submitting the workflow. The standalone `--prepare-o4` command sets this
+inputs. The patched controller defaults the managed verifier parameter
+`artifact_dir` to `/bog-workload`. The standalone `--prepare-o4` command sets this
 parameter on the retry manifest. Run `--runtime NAMESPACE JOB` while the
 verifier pod is running to check the effective CPU quota, mount and tools.
 

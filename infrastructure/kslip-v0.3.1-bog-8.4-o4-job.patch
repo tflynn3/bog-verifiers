@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,96 @@
+@@ -423,7 +423,98 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -27,7 +27,7 @@
 +	if params["MODE"] != "journeys" {
 +		return
 +	}
-+	var benchmark, clickhouse, density, localIntake bool
++	var benchmark, clickhouse, density, localIntake, o4 bool
 +	for id := range strings.SplitSeq(params["JOURNEYS"], ",") {
 +		switch strings.TrimSpace(id) {
 +		case "bog/8.4/O1/J3":
@@ -35,8 +35,10 @@
 +				benchmark, localIntake = true, true
 +			}
 +		case "bog/8.4/O4/J1":
-+			benchmark, localIntake = true, true
-+		case "bog/8.4/O2/J2", "bog/8.4/O4/J2":
++			benchmark, localIntake, o4 = true, true, true
++		case "bog/8.4/O4/J2":
++			benchmark, clickhouse, o4 = true, true, true
++		case "bog/8.4/O2/J2":
 +			benchmark, clickhouse = true, true
 +		case "bog/8.4/O2/J3":
 +			benchmark, density = true, true
@@ -72,14 +74,19 @@
 +	})
 +	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
-+	if localIntake && params["BOG84_WORKDIR"] == "" {
-+		// Pin local intake to the qualified claim. An explicit operator override still wins.
-+		workspace := corev1.EnvVar{Name: "KSLIP_PARAM_BOG84_WORKDIR", Value: "/bog-workload"}
-+		if index := slices.IndexFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == workspace.Name }); index >= 0 {
-+			container.Env[index] = workspace
++	setParam := func(name, value string) {
++		param := corev1.EnvVar{Name: "KSLIP_PARAM_" + name, Value: value}
++		if i := slices.IndexFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == param.Name }); i >= 0 {
++			container.Env[i] = param
 +		} else {
-+			container.Env = append(container.Env, workspace)
++			container.Env = append(container.Env, param)
 +		}
++	}
++	if localIntake && params["BOG84_WORKDIR"] == "" {
++		setParam("BOG84_WORKDIR", "/bog-workload")
++	}
++	if o4 && params["ARTIFACT_DIR"] == "" {
++		setParam("ARTIFACT_DIR", "/bog-workload")
 +	}
 +	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
@@ -91,12 +98,7 @@
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
 +		// The image's kslip adapter forwards this parameter to the frozen harness.
-+		tool := corev1.EnvVar{Name: "KSLIP_PARAM_BOG84_CLICKHOUSE", Value: "/bog-tools/clickhouse"}
-+		if index := slices.IndexFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == tool.Name }); index >= 0 {
-+			container.Env[index] = tool
-+		} else {
-+			container.Env = append(container.Env, tool)
-+		}
++		setParam("BOG84_CLICKHOUSE", "/bog-tools/clickhouse")
 +	}
  }
 -
@@ -104,7 +106,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,154 @@
 +package workflow
 +
 +import (
@@ -148,6 +150,14 @@
 +				params = map[string]string{"MODE": tc.mode, "JOURNEYS": tc.ids, "BOG84_CLICKHOUSE": tc.tool, "BOG84_DENSITY": tc.density}
 +			}
 +			wantWorkdir := ""
++			wantArtifacts := ""
++			switch tc.name {
++			case "live intake", "raw search", "both":
++				wantArtifacts = "/bog-workload"
++			case "operator tool":
++				params["artifact_dir"] = "/custom/artifacts"
++				wantArtifacts = "/custom/artifacts"
++			}
 +			switch tc.name {
 +			case "default local O1/J3":
 +				params["bog84_workdir"] = ""
@@ -208,6 +218,9 @@
 +			}
 +			if envValues["BOG84_O4_WORKLOAD"] != scratch.MountPath || envValues["KSLIP_PARAM_JOURNEYS"] != tc.ids {
 +				t.Fatal("missing explicit benchmark workspace")
++			}
++			if envValues["KSLIP_PARAM_ARTIFACT_DIR"] != wantArtifacts {
++				t.Fatalf("expected artifact directory %q, got %+v", wantArtifacts, envValues)
 +			}
 +			if envValues["KSLIP_PARAM_BOG84_WORKDIR"] != wantWorkdir {
 +				t.Fatalf("expected workspace %q, got %+v", wantWorkdir, envValues)
