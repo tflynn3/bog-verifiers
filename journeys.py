@@ -144,9 +144,9 @@ def bog84_intake_workspace(work=None):
             # Some runners supply qualified scratch as TMPDIR instead of the PVC path.
             if scratch := os.environ.get("TMPDIR"):
                 roots.append(Path(scratch))
-        else:
-            if work is not None:
-                roots.append(Path(work))
+        if work is not None:
+            roots.append(Path(work))
+        if not managed:
             roots.append(Path(tempfile.gettempdir()))
     checked = []
     for path in dict.fromkeys(roots):
@@ -196,7 +196,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         elif bog84_local_intake:
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
                       f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a writable ext4 "
-                      f"directory via {BOG84_WORKDIR_PARAM} or the managed runner's TMPDIR")
+                      f"directory via {BOG84_WORKDIR_PARAM}, TMPDIR, or the verifier workspace")
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
     with workspace as tmp:

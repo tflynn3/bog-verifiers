@@ -588,7 +588,8 @@ class JourneysTest(unittest.TestCase):
         run = subprocess.run
         absent = work / "absent"
         for run_uid, host, configured, mount, filesystem, root, expected, tmpdir in (
-            ("job", "", "", absent, "ext4", None, f"{absent} is missing", ""),
+            ("job", "", "", absent, "ext4", work, "reached intake setup", ""),
+            ("job", "", "", absent, "overlay", work, f"{work} is overlay", ""),
             ("job", "", "", absent, "ext4", managed, "reached intake setup", str(managed)),
             ("job", "", "", absent, "overlay", managed, f"{managed} is overlay", str(managed)),
             ("job", "", "", managed, "overlay", managed, f"{managed} is overlay", ""),
@@ -621,12 +622,11 @@ class JourneysTest(unittest.TestCase):
                                                      timeout=3, work=work)
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
-                if host != "gcp-us-central1" and root:
-                    probe.assert_called_once_with(["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)],
-                                                  text=True, timeout=3)
-                else:
-                    probe.assert_not_called()
-                if filesystem == "overlay" or (run_uid and mount == absent and not configured and not tmpdir):
+                probed = [root] if host != "gcp-us-central1" and root else []
+                if filesystem == "overlay" and not configured and root != work:
+                    probed.append(work)
+                self.assertEqual([Path(call.args[0][-1]) for call in probe.call_args_list], probed)
+                if filesystem == "overlay":
                     child.assert_not_called()
                     self.assertIn("bog-84-workload claim", result["diagnostic"])
                     self.assertEqual(journeys.summarize([result])[0], 2)
@@ -677,11 +677,17 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=[journeys.BOG84_INTAKE, "bog/8.4/O4/J1"], managed_tmpdir=True)
 
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_native_intake_with_managed_workdir(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True,
+                                       selected_ids=[journeys.BOG84_INTAKE], managed_workdir=True)
+
     def test_bog84_o4_j1_reaches_intake_on_managed_ext4_tmpdir(self):
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=["bog/8.4/O4/J1"], managed_tmpdir=True)
 
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
-                                   managed_tmpdir=False):
+                                   managed_tmpdir=False, managed_workdir=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -780,6 +786,8 @@ class JourneysTest(unittest.TestCase):
         }
         if managed_tmpdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR=str(workload))
+        if managed_workdir:
+            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="")
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
@@ -796,6 +804,8 @@ class JourneysTest(unittest.TestCase):
                      redirect_stdout(io.StringIO()), patch("sys.stderr", new_callable=io.StringIO):
                     profile_work = Path(self.tmp.name) / f"profile-{limit}-{affinity_count}"
                     profile_work.mkdir()
+                    if managed_workdir:
+                        os.environ["EXPECTED_SCRATCH_ROOT"] = str(profile_work.resolve())
                     code = journeys.main(profile_work, profile_work, "a" * 40, verify)
                 report = json.loads((profile_work / "artifacts" / "result.json").read_text())
                 results = report["suites"]
