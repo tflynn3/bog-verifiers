@@ -38,6 +38,21 @@ case "$1" in
     --rollout) rollout=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
+retry_namespace=
+retry_repository=
+if [ "$prepare" = o1 ]; then
+    retry_namespace=${BOG84_RETRY_NAMESPACE:-}
+    retry_repository=${BOG84_RETRY_REPOSITORY:-}
+    case "$retry_namespace" in
+        *[!a-z0-9-]*|-*|*-)
+            echo "BOG84_RETRY_NAMESPACE must be a Kubernetes namespace name" >&2
+            exit 2 ;;
+    esac
+    [ "${#retry_namespace}" -le 63 ] || {
+        echo "BOG84_RETRY_NAMESPACE must be at most 63 characters" >&2
+        exit 2
+    }
+fi
 failed=0
 # The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
 journey_params='
@@ -176,7 +191,8 @@ if [ -n "$prepare" ]; then
         patched=$(kubectl patch --local --type=strategic -f "$job" \
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
-    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" "$journey_params"'
+    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" \
+        --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" "$journey_params"'
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
                 .["controller-uid"], .["job-name"]);
@@ -186,11 +202,18 @@ if [ -n "$prepare" ]; then
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
+        if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
         .metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.spec.initContainers[]?.resources |=
             (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory) |
-        if $prepare == "o2" or $prepare == "o4" then
+        if $retry_repository != "" then
+            # Both aliases may be present. Keep the candidate branch and commit pins.
+            (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
+                (map(select(.name != "KSLIP_PARAM_REPOSITORY" and .name != "SLIPWAY_PARAM_REPOSITORY")) +
+                 [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
+                  {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
+        elif $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |

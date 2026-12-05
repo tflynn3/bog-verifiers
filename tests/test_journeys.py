@@ -148,6 +148,7 @@ class JourneysTest(unittest.TestCase):
         manifest = base / "job.json"
         inputs = [{"name": "KSLIP_PARAM_MODE", "value": "journeys"},
                   {"name": "KSLIP_PARAM_JOURNEYS", "value": "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3"},
+                  {"name": "KSLIP_PARAM_BRANCH", "value": "main"},
                   {"name": "KSLIP_PARAM_COMMIT", "value": "1" * 40}]
         security = {"seccompProfile": {"type": "RuntimeDefault"}}
         container = {"name": "verify", "image": "example.invalid/pinned-verifier",
@@ -227,6 +228,32 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(patched.returncode, 0, patched.stdout + patched.stderr)
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env={item["name"]: item["value"] for item in verify_container["env"]})
+
+        # A failed factory Job can be retried in the namespace of a qualified
+        # cluster even when the source Git service uses cluster-local DNS.
+        repository = "https://mirror.example/bog.git"
+        container["env"] = [*inputs,
+                            {"name": "KSLIP_PARAM_REPOSITORY", "value": "http://bog-git.kagent.svc/bog.git"},
+                            {"name": "SLIPWAY_PARAM_REPOSITORY", "value": "http://stale.example/bog.git"}]
+        del failed_job["spec"]["template"]["spec"]["initContainers"]
+        manifest.write_text(json.dumps(failed_job))
+        target_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks", BOG84_RETRY_REPOSITORY=repository)
+        portable = subprocess.run([str(check), "--prepare-o1", "kagent", "local-intake"], env=target_env,
+                                  check=True, capture_output=True, text=True, timeout=5)
+        target = json.loads(portable.stdout)
+        self.assertEqual(target["metadata"]["namespace"], "benchmarks")
+        target_pod = target["spec"]["template"]["spec"]
+        self.assertEqual(target_pod["nodeSelector"], pod["nodeSelector"])
+        self.assertEqual(target_pod["volumes"], pod["volumes"])
+        [target_container] = target_pod["containers"]
+        self.assertEqual(target_container["image"], container["image"])
+        target_inputs = {item["name"]: item["value"] for item in target_container["env"]}
+        self.assertEqual(target_inputs, {**{item["name"]: item["value"] for item in inputs},
+                                         "KSLIP_PARAM_REPOSITORY": repository,
+                                         "SLIPWAY_PARAM_REPOSITORY": repository,
+                                         journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env=target_inputs)
 
         for workdir in ("/tmp", "/bog-workload-old", "/bog-workload"):
             with self.subTest(workdir=workdir):
@@ -910,8 +937,7 @@ class JourneysTest(unittest.TestCase):
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \
                      redirect_stdout(io.StringIO()), patch("sys.stderr", new_callable=io.StringIO):
-                    profile_work = Path(self.tmp.name) / f"profile-{limit}-{affinity_count}"
-                    profile_work.mkdir()
+                    profile_work = Path(tempfile.mkdtemp(prefix="profile-", dir=self.tmp.name))
                     if managed_workdir:
                         os.environ["EXPECTED_SCRATCH_ROOT"] = str(profile_work.resolve())
                     code = journeys.main(profile_work, profile_work, "a" * 40, verify)
