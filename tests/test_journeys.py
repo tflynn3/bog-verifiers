@@ -185,6 +185,10 @@ class JourneysTest(unittest.TestCase):
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
+                *" -n benchmarks create --dry-run=server -f - -o json")
+                    cat > "$POD_REQUEST"
+                    cat "$ADMITTED_POD"
+                    ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
@@ -220,6 +224,8 @@ class JourneysTest(unittest.TestCase):
                          {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
         self.assertCountEqual(verify_container["env"], [
             *inputs, {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
+            {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
+            {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
         ])
         self.assertEqual(verify_container["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
@@ -259,34 +265,53 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(target_inputs, {**{item["name"]: item["value"] for item in inputs},
                                          "KSLIP_PARAM_REPOSITORY": repository,
                                          "SLIPWAY_PARAM_REPOSITORY": repository,
+                                         "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
+                                         "SLIPWAY_PARAM_BOG84_WORKDIR": "/bog-workload",
                                          journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
         retry_file = base / "o1-retry.json"
         admitted_file = base / "o1-admitted.json"
+        pod_request = base / "o1-pod-request.json"
+        admitted_pod = base / "o1-admitted-pod.json"
         retry_file.write_text(portable.stdout)
         destination_volume = self.bog84_local_volume()
         destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
         preflight = [str(check), "--preflight-o1", "benchmarks", str(retry_file)]
         destination_env = dict(target_env, RETRY_FILE=str(retry_file), ADMITTED_JOB=str(admitted_file),
+                               POD_REQUEST=str(pod_request), ADMITTED_POD=str(admitted_pod),
                                WORKLOAD_PV=json.dumps(destination_volume))
-        admitted_file.write_text(portable.stdout)
+        target["metadata"].update(name="bog84-o1-retry-test", uid="admitted-job-uid")
+        admitted_file.write_text(json.dumps(target))
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": target_pod}))
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O1 retry admission", checked.stdout)
+        requested_pod = json.loads(pod_request.read_text())
+        self.assertEqual(requested_pod["spec"]["containers"][0]["volumeMounts"],
+                         target_container["volumeMounts"])
+        self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-job-uid")
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
-        for regression in ("missing", "readonly"):
-            with self.subTest(admission_regression=regression):
-                admitted = json.loads(portable.stdout)
-                [verify] = admitted["spec"]["template"]["spec"]["containers"]
-                if regression == "missing":
-                    del verify["volumeMounts"]
-                else:
-                    verify["volumeMounts"][0]["readOnly"] = True
-                admitted_file.write_text(json.dumps(admitted))
-                blocked = subprocess.run(preflight, env=destination_env,
-                                         capture_output=True, text=True, timeout=5)
-                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
-                self.assertIn("lacks Bog 8.4 benchmark provisioning", blocked.stderr)
+        for admission in ("Job", "Pod"):
+            for regression in ("missing", "readonly"):
+                with self.subTest(admission=admission, regression=regression):
+                    admitted = json.loads(portable.stdout)
+                    spec = admitted["spec"]["template"]["spec"]
+                    [verify] = spec["containers"]
+                    if regression == "missing":
+                        del verify["volumeMounts"]
+                    else:
+                        verify["volumeMounts"][0]["readOnly"] = True
+                    if admission == "Job":
+                        admitted_file.write_text(json.dumps(admitted))
+                    else:
+                        admitted_file.write_text(json.dumps(target))
+                        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": spec}))
+                    blocked = subprocess.run(preflight, env=destination_env,
+                                             capture_output=True, text=True, timeout=5)
+                    self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                    self.assertIn("lacks Bog 8.4 benchmark provisioning" if admission == "Job"
+                                  else "O1 retry Pod admission must preserve writable /bog-workload",
+                                  blocked.stderr)
 
         # Replace stale mount flags when rebuilding an already patched Job.
         [target_mount] = target_container["volumeMounts"]
@@ -1314,7 +1339,7 @@ class JourneysTest(unittest.TestCase):
         commands = {
             "id": "echo 0",
             "hostname": "echo bog-linux-01",
-            "findmnt": "echo ext4",
+            "findmnt": 'echo "${TEST_FILESYSTEM:-ext4}"',
             "setpriv": '[ "$1 $2 $3 $4" = "--reuid=65532 --regid=65532 --clear-groups --no-new-privs" ] || exit 3\n'
                        'shift 4\nexec "$@"',
             "timeout": 'shift 3\nexec "$@"',
@@ -1324,6 +1349,15 @@ class JourneysTest(unittest.TestCase):
             path.write_text(f"#!/bin/sh\n{body}\n")
             path.chmod(0o755)
         env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        scratch_check = ["sh", str(provisioner), "--check-scratch"]
+        scratch = subprocess.run(scratch_check, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(scratch.returncode, 0, scratch.stdout + scratch.stderr)
+        self.assertIn("Verified ext4 scratch for UID 65532", scratch.stdout)
+        self.assertEqual(list((base / "scratch").iterdir()), [])
+        overlay = subprocess.run(scratch_check, cwd=base, env=dict(env, TEST_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(overlay.returncode, 2, overlay.stdout + overlay.stderr)
+        self.assertIn("is on overlay and requires ext4", overlay.stderr)
         command = ["sh", str(provisioner), "--check-o2"]
         missing = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)

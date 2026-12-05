@@ -244,6 +244,16 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
+        if $prepare == "o1" then
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
+                (params as $env |
+                 if param($env; "BOG84_WORKDIR") == "" then
+                     .env |= (map(select(.name != "KSLIP_PARAM_BOG84_WORKDIR" and
+                                         .name != "SLIPWAY_PARAM_BOG84_WORKDIR")) +
+                              [{name: "KSLIP_PARAM_BOG84_WORKDIR", value: "/bog-workload"},
+                               {name: "SLIPWAY_PARAM_BOG84_WORKDIR", value: "/bog-workload"}])
+                 else . end)
+        else . end |
         if $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
                 (map(select(.name != "KSLIP_PARAM_ARTIFACT_DIR" and .name != "SLIPWAY_PARAM_ARTIFACT_DIR")) +
@@ -282,7 +292,8 @@ else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
 selection=${retry_preflight:-$prepare}
-if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$selection" "$journey_params"'
+qualified_job() {
+    printf '%s\n' "$1" | jq -e --arg prepare "$selection" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
     ($pod.containers[] | select(.name == "verify")) as $verify |
     ($verify | params) as $env |
@@ -330,7 +341,9 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$selection" "$journey_para
                 .mountPath == "/bog-tools" and .readOnly == true)
          else true end)
      else true end))
-' >/dev/null; then
+' >/dev/null
+}
+if ! qualified_job "$job_spec"; then
     provisioning=$(printf '%s\n' "$job_spec" | jq -r '
         .spec.template.spec as $pod |
         ($pod.containers[] | select(.name == "verify")) as $verify |
@@ -403,6 +416,24 @@ if "$manifest"; then
     exit 0
 fi
 if [ -n "$retry_preflight" ]; then
+    if [ "$retry_preflight" = o1 ]; then
+        # Job dry-run never exercises Pod admission. Check the effective
+        # verifier mount and resources after Pod admission as well.
+        if ! admitted_pod=$(printf '%s\n' "$job_spec" | jq -e '
+            . as $job | .spec.template |
+            .apiVersion = "v1" | .kind = "Pod" |
+            .metadata |= (del(.name, .uid, .resourceVersion, .creationTimestamp) +
+                {generateName: "bog84-o1-preflight-", namespace: $job.metadata.namespace,
+                 ownerReferences: [{apiVersion: "batch/v1", kind: "Job",
+                     name: $job.metadata.name, uid: $job.metadata.uid, controller: true}]})
+            ' | kube -n "$namespace" create --dry-run=server -f - -o json) ||
+           ! effective_job=$(printf '%s\n' "$admitted_pod" | jq -e '
+               select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
+           ') || ! qualified_job "$effective_job"; then
+            echo "O1 retry Pod admission must preserve writable /bog-workload, UID/GID 65532 and four-CPU benchmark provisioning" >&2
+            exit 2
+        fi
+    fi
     echo "Bog 8.4 O${retry_preflight#o} retry admission, Job resources, worker and claim verified in $namespace"
     exit 0
 fi

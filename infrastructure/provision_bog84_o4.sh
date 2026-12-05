@@ -7,16 +7,17 @@ fail() {
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
+[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 [ "$(hostname -s)" = bog-linux-01 ] || fail "expected bog-linux-01"
 root=/srv/bog-84-workload
 for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
 done
-if [ "$1" != --scratch-only ] && [ "$1" != --check-o2-j3 ]; then
-    [ ! -L "$root/tools" ] || fail "$root/tools is a symbolic link"
-fi
+case "$1" in
+    --scratch-only|--check-scratch|--check-o2-j3) ;;
+    *) [ ! -L "$root/tools" ] || fail "$root/tools is a symbolic link" ;;
+esac
 
 require_ext4() {
     filesystem=$(findmnt -n -o FSTYPE --target "$1") || fail "cannot inspect $1"
@@ -40,6 +41,12 @@ check_clickhouse() {
 }
 
 case "$1" in
+--check-scratch)
+    require_ext4 "$root/scratch"
+    check_scratch
+    printf 'Verified ext4 scratch for UID 65532 at %s\n' "$root/scratch"
+    exit 0
+    ;;
 --check-o2|--check-o2-j2|--check-o2-j3)
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     failed=0

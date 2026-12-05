@@ -119,9 +119,12 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
-The preflight checks the destination worker and local claim, then uses server-side
-dry-run to check that admission preserves the scratch mount and four-CPU
-configuration. Submit the prepared Job after preflight succeeds.
+The prepared retry explicitly selects `/bog-workload` when no workspace
+override was supplied. The preflight checks the destination worker and local
+claim. It uses server-side dry-run for both the Job and its verifier Pod to check
+that admission preserves the scratch mount and four-CPU configuration. On the worker, run
+`sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that
+UID 65532 can create private scratch on ext4 before submitting the prepared Job.
 
 ### Bog 8.4 O2 benchmark Jobs
 
