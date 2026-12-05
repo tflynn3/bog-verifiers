@@ -76,7 +76,9 @@ class JourneysTest(unittest.TestCase):
             from unittest.mock import Mock, patch
 
             limit, script, *args = sys.argv[1:]
-            work = args[args.index("--workdir") + 1]
+            work = Path(args[args.index("--workdir") + 1])
+            assert work.parent == Path(os.environ["BOG84_O4_WORKLOAD"])
+            assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
             sys.path.insert(0, str(Path(script).parent))
             import bench
 
@@ -90,8 +92,7 @@ class JourneysTest(unittest.TestCase):
                  patch.object(bench, "FIXTURES", Path(work) / "unavailable"), \
                  patch.object(bench, "shell", return_value=b"ext4"), \
                  patch.object(bench, "bundled", side_effect=RuntimeError("missing smoke baseline")), \
-                 patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
-                                         "SLIPWAY_PARAM_BOG84_WORKDIR": work}):
+                 patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01"}):
                 try:
                     runpy.run_path(script, run_name="__main__")
                 except SystemExit:
@@ -104,6 +105,8 @@ class JourneysTest(unittest.TestCase):
             """)
         outcomes = {"J1": "FileNotFoundError", "J2": "missing smoke baseline"}
         run = subprocess.run
+        workload = Path(self.tmp.name) / "workload"
+        workload.mkdir()
         for suffix, expected in outcomes.items():
             journey_id = f"bog/8.4/O4/{suffix}"
             for limit, diagnostic in (("100000", "cgroup CPU quota is 100000/100000"),
@@ -111,13 +114,31 @@ class JourneysTest(unittest.TestCase):
                 def start_child(command, **kwargs):
                     return run([*command[:2], "-c", smoke, limit, *command[2:]], **kwargs)
 
-                with self.subTest(journey=suffix, quota=limit), patch.object(
-                        journeys.subprocess, "run", side_effect=start_child):
+                with self.subTest(journey=suffix, quota=limit), \
+                     patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
+                                             "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
+                     patch.object(journeys.subprocess, "run", side_effect=start_child):
                     results = journeys.run_journeys([journey_id], registry, self.binary,
                                                    directory=directory, timeout=5)
                     self.assertEqual(results[0]["status"], "infra_error", results)
                     self.assertIn("journey harness exited 2: harness error: ", results[0]["diagnostic"])
                     self.assertIn(diagnostic, results[0]["diagnostic"])
+                    self.assertEqual(list(workload.iterdir()), [])
+
+    def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+        ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
+        missing = str(Path(self.tmp.name) / "missing-workload")
+        with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": missing, "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
+             patch.object(journeys.subprocess, "run") as child:
+            results = journeys.run_journeys(ids, registry, self.binary, directory=directory, timeout=5)
+        child.assert_not_called()
+        self.assertEqual([result["status"] for result in results], ["infra_error", "infra_error"])
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot create journey workspace", diagnostic)
+        self.assertIn(missing, diagnostic)
 
     def test_pass_fail_and_harness_errors_are_distinguished(self):
         results = {r["name"]: r for r in self.run_ids(

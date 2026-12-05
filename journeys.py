@@ -35,6 +35,9 @@ BOG83_EXT4_JOURNEYS = {bog83_j1.J3, "bog/8.3/O3/J1"}
 BOG83_HOST_PARAM = "SLIPWAY_PARAM_BOG83_HOST"
 BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
 BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
+BOG84_O4_JOURNEYS = {"bog/8.4/O4/J1", "bog/8.4/O4/J2"}
+BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
+BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 
 
 def requested_journeys(raw):
@@ -101,10 +104,13 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
+    o4_root = None
+    if journey_id in BOG84_O4_JOURNEYS:
+        o4_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get(BOG84_O4_WORKLOAD_ENV)
     extra = {"host": host} if observed else {}
     try:
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
-                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else None))
+                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else o4_root))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                   f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
@@ -134,6 +140,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         env = None
         if local_ext4 or (observed and configured):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
+        if o4_root:
+            env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
         if observed and procs:
             env = dict(os.environ if env is None else env, GOMAXPROCS=procs)
         started = time.monotonic()

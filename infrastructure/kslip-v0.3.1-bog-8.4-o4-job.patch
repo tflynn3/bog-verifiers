@@ -41,8 +41,8 @@
 +	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +		Name: "bog-84-workload", SubPath: "scratch", MountPath: "/bog-workload",
 +	})
-+	// The runner creates private per-journey directories under TMPDIR.
-+	container.Env = append(container.Env, corev1.EnvVar{Name: "TMPDIR", Value: "/bog-workload"})
++	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
++	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
 +	if clickhouse && params["bog84_clickhouse"] == "" {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools/clickhouse", MountPath: "/usr/local/bin/clickhouse", ReadOnly: true,
@@ -110,11 +110,11 @@
 +				}
 +			}
 +			for _, env := range container.Env {
-+				if env.Name == "TMPDIR" && env.Value == scratch.MountPath {
++				if env.Name == "BOG84_O4_WORKLOAD" && env.Value == scratch.MountPath {
 +					return
 +				}
 +			}
-+			t.Fatal("missing benchmark TMPDIR")
++			t.Fatal("missing explicit benchmark workspace")
 +		})
 +	}
 +}

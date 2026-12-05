@@ -91,22 +91,34 @@ Select the run with `SLIPWAY_PARAM_BOG84_HOST`. O4/J1 uses bog-linux-01.
 Performance journeys need four CPUs. The image packages the checksum-checked
 mixed Loghub inputs, v8.3.0, VictoriaLogs, SQLite, and DuckDB with httpfs.
 
-For managed O4 runs on kslip v0.3.1, use the
-[kslip controller patch](../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch).
-The patched controller sets a four-CPU request and limit on `bog-blackbox`
-journey Jobs selecting O4/J1 or O4/J2. The local volume's node affinity
-places the Job on `bog-linux-01`. That host must be a schedulable worker
-in the cluster that owns the verifier Jobs.
+For managed O4 runs, apply the
+[kslip controller patch](../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
+to kslip tag `v0.3.1` and test the generated Job before building the controller
+image with the kslip Dockerfile.
+
+```sh
+git apply /path/to/bog-verifiers/infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
+go test ./internal/workflow -run '^TestBog84O4VerifierJob$'
+```
+
+Roll out that image to the `controller` container in
+`kslip-system/deployment/kslip-controller`. Rebuilding the verifier image
+alone leaves the stock controller's one-CPU limit in place. The patched
+controller sets a four-CPU request and limit on `bog-blackbox` journey Jobs
+selecting O4/J1 or O4/J2. The local volume's node affinity requires a
+schedulable `bog-linux-01` worker in the cluster that creates those Jobs.
 
 On the schedulable `bog-linux-01` worker, back `/srv/bog-84-workload` with
 ext4. Create a `scratch` subdirectory writable by UID 65532, and install the
 executable Linux ClickHouse 26.12.1.1370 multicall binary as
 `tools/clickhouse`. Apply the [local volume and claim](../infrastructure/bog-8.4-o4-storage.yaml)
 in the verifier Job namespace (the supplied manifest uses `kagent`). The
-Job binds `scratch` at `/bog-workload` for the runner's private work
-directories and mounts ClickHouse read-only on PATH for O4/J2. Confirm the
-claim is Bound and the generated Job requests and limits CPU to four before
-retrying.
+Job binds `scratch` at `/bog-workload`, passes that directory to the runner as
+`BOG84_O4_WORKLOAD`, and mounts ClickHouse read-only on PATH for O4/J2. The
+runner creates a private directory for each journey under the mounted path.
+A missing or unwritable mount produces an infrastructure error. Confirm the
+claim is Bound, then use a new workflow run to pick up the controller change.
+Inspect the new Job for a four-CPU request and limit and the workload claim.
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
