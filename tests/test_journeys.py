@@ -440,6 +440,7 @@ class JourneysTest(unittest.TestCase):
                   "KSLIP_CANDIDATE_COMMIT": "2" * 40,
                   "KSLIP_PARAM_BOG84_CLICKHOUSE": "",
                   # The factory entrypoint overwrites even a nonempty Slipway alias.
+                  "SLIPWAY_PARAM_MODE": "smoke",
                   "SLIPWAY_PARAM_JOURNEYS": ids[0],
                   "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "/obsolete/clickhouse"}
         original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
@@ -505,15 +506,15 @@ class JourneysTest(unittest.TestCase):
             "requests": init["resources"]["limits"], "limits": init["resources"]["limits"],
         })])
         env = {item["name"]: item["value"] for item in container["env"]}
-        self.assertEqual(env, dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
-                                   KSLIP_PARAM_BOG84_WORKDIR="/bog-workload",
-                                   SLIPWAY_PARAM_BOG84_WORKDIR="/bog-workload",
-                                   KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
-                                   KSLIP_PARAM_ARTIFACT_DIR="/bog-workload",
-                                   SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload"))
-        # The image's kslip adapter copies these values over the Slipway aliases.
-        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
-                    for name, value in env.items() if name.startswith("KSLIP_")})
+        def standalone_env(values):
+            return dict(values, **{"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                                   for name, value in values.items() if name.startswith("KSLIP_")})
+
+        self.assertEqual(env, standalone_env(dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
+                                                  TMPDIR="/bog-workload",
+                                                  KSLIP_PARAM_BOG84_WORKDIR="/bog-workload",
+                                                  KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+                                                  KSLIP_PARAM_ARTIFACT_DIR="/bog-workload")))
         old_limit = int(original_resources["limits"]["cpu"])
         retry_limit = int(container["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(
@@ -535,13 +536,13 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(container["image"], mirror)
         self.assertEqual(container["imagePullPolicy"], "IfNotPresent")
         portable_inputs = {item["name"]: item["value"] for item in container["env"]}
-        self.assertEqual(portable_inputs, dict(
-            inputs, KSLIP_PARAM_REPOSITORY=repository, SLIPWAY_PARAM_REPOSITORY=repository,
+        self.assertEqual(portable_inputs, standalone_env(dict(
+            inputs, KSLIP_PARAM_REPOSITORY=repository,
             KSLIP_REPOSITORY=repository,
-            BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
-            KSLIP_PARAM_BOG84_WORKDIR="/bog-workload", SLIPWAY_PARAM_BOG84_WORKDIR="/bog-workload",
-            KSLIP_PARAM_ARTIFACT_DIR="/bog-workload", SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload",
-        ))
+            BOG84_O4_WORKLOAD="/bog-workload", TMPDIR="/bog-workload",
+            KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse", KSLIP_PARAM_BOG84_WORKDIR="/bog-workload",
+            KSLIP_PARAM_ARTIFACT_DIR="/bog-workload",
+        )))
         retry_file = source.parent / "o4-retry.json"
         admitted_job = source.parent / "admitted-job.json"
         admitted_pod = source.parent / "admitted-pod.json"
@@ -565,8 +566,6 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-o4-uid")
         admitted = json.loads(admitted_pod.read_text())["spec"]["containers"][0]
         env = {item["name"]: item["value"] for item in admitted["env"]}
-        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
-                    for name, value in env.items() if name.startswith("KSLIP_")})
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
 
         # Dropping either journey during admission can still yield a qualified
@@ -637,10 +636,8 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(env.get("KSLIP_PARAM_BOG84_WORKDIR"), "/bog-workload" if selected == ids[0] else None)
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
                                  "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
-                self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], inputs["SLIPWAY_PARAM_BOG84_CLICKHOUSE"])
+                self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], env["KSLIP_PARAM_BOG84_CLICKHOUSE"])
                 if not custom_tool:
-                    env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
-                                for name, value in env.items() if name.startswith("KSLIP_")})
                     quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
                     self.check_bog84_workload_setup(((quota, 4),), selected_ids=[selected], job_env=env)
 
@@ -677,14 +674,15 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(env["KSLIP_PARAM_COMMIT"], params["commit"])
         self.assertEqual(env["KSLIP_PARAM_BRANCH"], params["branch"])
         self.assertEqual(env["KSLIP_PARAM_REPOSITORY"], repository)
-        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
-                    for name, value in env.items() if name.startswith("KSLIP_")})
+        self.assertEqual(env, standalone_env(env))
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup(((quota, 4),), selected_ids=ids, job_env=env)
 
         for layer, file, changed in (
             ("Job", admitted_job, ("KSLIP_PARAM_COMMIT", "3" * 40)),
             ("Pod", admitted_pod, ("KSLIP_PARAM_BOG84_CLICKHOUSE", "/other/clickhouse")),
+            ("Pod", admitted_pod, ("SLIPWAY_PARAM_JOURNEYS", ids[0])),
+            ("Pod", admitted_pod, ("TMPDIR", "/tmp")),
         ):
             with self.subTest(admission_layer=layer):
                 original = file.read_text()
@@ -1446,8 +1444,8 @@ class JourneysTest(unittest.TestCase):
             **(job_env or {}),
             "EXPECTED_SCRATCH_ROOT": str(workload),
         }
-        for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR", "BOG84_O4_WORKLOAD"):
-            if env[name] == "/bog-workload":
+        for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR", "BOG84_O4_WORKLOAD", "TMPDIR"):
+            if env.get(name) == "/bog-workload":
                 env[name] = str(workload)
         if managed_tmpdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")

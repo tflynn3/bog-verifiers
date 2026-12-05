@@ -218,6 +218,9 @@ infrastructure/check_bog84_o4_job.sh --preflight-o4 kagent retry.json
 If Kubernetes has collected the failed Job, recover a fresh manifest from the
 retained WorkflowRun step. Recovery requires a final infrastructure error, a
 digest-pinned verifier image, and static repository, branch, and commit inputs.
+Standalone O4 retries carry matching KSLIP and Slipway inputs so the selection
+and tools reach the pinned verifier even when it starts directly. They place
+temporary tool files and artifacts on the mounted workload volume.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o4-run kagent WORKFLOWRUN o4 > retry.json

@@ -94,6 +94,10 @@ journey_params='
         ("KSLIP_PARAM_" + $name) as $kslip |
         ("SLIPWAY_PARAM_" + $name) as $slipway |
         ($env | has($kslip) and has($slipway) | not) or $env[$kslip] == $env[$slipway];
+    def matching_o4_aliases($env):
+        all($env | keys[] | select(startswith("KSLIP_"));
+            sub("^KSLIP_"; "SLIPWAY_") as $alias |
+            ($env | has($alias) | not) or $env[.] == $env[$alias]);
     def local_intake($ids; $host):
         ($ids | index("bog/8.4/O1/J3")) != null and ($host == "" or $host == "bog-linux-01");
     def writable_mount($pod; $verify; $path):
@@ -139,9 +143,9 @@ same_retry_inputs() {
             (if $retry == "o2" or o2_retry(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY"),
                 workdir: param($env; "BOG84_WORKDIR")
-            } elif $retry == "o4" then {
+            } elif o4_selected(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
-                host: param($env; "BOG84_HOST")
+                host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR
             } else {} end)) | length == 2 and .[0] == .[1]
     ' >/dev/null
 }
@@ -372,6 +376,17 @@ if [ -n "$prepare" ]; then
                  if ($ids | index("bog/8.4/O2/J3")) then
                      set_o2_input("BOG84_DENSITY"; param($env; "BOG84_DENSITY"))
                  else . end)
+        else . end |
+        if $prepare == "o4" then
+            # Reproduce the aliases from the factory entrypoint in a standalone Job.
+            # The pinned image may run verify.sh directly on the destination.
+            (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
+                (if any(.[]; .name == "KSLIP_PARAM_MODE") then
+                     map(select(.name | startswith("KSLIP_")) |
+                         .name |= sub("^KSLIP_"; "SLIPWAY_")) as $aliases |
+                     map(select(.name as $name | all($aliases[]; .name != $name))) + $aliases
+                 else . end |
+                 map(select(.name != "TMPDIR")) + [{name: "TMPDIR", value: "/bog-workload"}])
         else . end
     ') || exit 2
 elif "$manifest"; then
@@ -426,7 +441,10 @@ qualified_job() {
         ($verify.image | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
         (($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
             | test("^[0-9a-f]{40}$")) and
-        param($env; "ARTIFACT_DIR") == "/bog-workload"
+        param($env; "ARTIFACT_DIR") == "/bog-workload" and
+        (if $prepare == "o4" then
+            $env.TMPDIR == "/bog-workload" and matching_o4_aliases($env)
+         else true end)
      else true end) and
     (if ext4_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if ($ids | index("bog/8.4/O2/J3")) then
@@ -437,7 +455,7 @@ qualified_job() {
         $clickhouse != "" and
         (if $clickhouse == "/bog-tools/clickhouse" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "tools" and
-                .mountPath == "/bog-tools" and .readOnly == true)
+                .mountPath == "/bog-tools" and .readOnly == true and .subPathExpr == null)
          else true end)
      else true end))
 ' >/dev/null
@@ -459,7 +477,7 @@ if ! qualified_job "$job_spec"; then
     if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
     ' >/dev/null; then
-        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir=/bog-workload." >&2
+        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir=/bog-workload. Standalone retries require TMPDIR=/bog-workload and matching verifier aliases." >&2
     fi
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec as $pod |
