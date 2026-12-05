@@ -756,6 +756,9 @@ class JourneysTest(unittest.TestCase):
                     cat "$ADMITTED_POD"
                     ;;
                 *" -n benchmarks create --dry-run=server "*) cat "$ADMITTED_JOB" ;;
+                *" -n benchmarks get job admitted-o2 "*) cat "$ADMITTED_JOB" ;;
+                *" -n benchmarks get pods "*) cat "$RUNNING_PODS" ;;
+                *" -n benchmarks exec running-o2 -c verify -- "*) echo "reached runtime probe" ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
@@ -916,6 +919,44 @@ class JourneysTest(unittest.TestCase):
         rejected = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
         self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
         self.assertIn("expected a Bog 8.4 verifier step with an infrastructure error", rejected.stderr)
+
+        # Check the running Pod as well as the Job. An admission webhook can
+        # change what runs without changing the persisted Job template.
+        running_file = source.parent / "running-pods.json"
+        runtime_env = dict(destination_env, RUNNING_PODS=str(running_file))
+        runtime = [checker, "--standalone", "--runtime", "benchmarks", "admitted-o2"]
+        for change in ("none", "cpu", "density", "selection"):
+            with self.subTest(running_pod=change):
+                effective_spec = json.loads(json.dumps(pod_spec))
+                [actual] = effective_spec["containers"]
+                if change == "cpu":
+                    actual["resources"]["limits"]["cpu"] = "1"
+                elif change == "density":
+                    actual["volumeMounts"] = [
+                        mount for mount in actual["volumeMounts"] if mount["subPath"] != "density"
+                    ]
+                elif change == "selection":
+                    next(item for item in actual["env"] if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = (
+                        journeys.BOG84_RAW_SEARCH
+                    )
+                running_file.write_text(json.dumps({"items": [{
+                    "kind": "Pod",
+                    "metadata": {"name": "running-o2", "ownerReferences": [
+                        {"uid": "admitted-o2-uid", "controller": True},
+                    ]},
+                    "spec": effective_spec,
+                    "status": {"qosClass": "Guaranteed", "containerStatuses": [
+                        {"name": "verify", "state": {"running": {}}},
+                    ]},
+                }]}))
+                probe = subprocess.run(runtime, env=runtime_env, capture_output=True, text=True, timeout=5)
+                if change == "none":
+                    self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+                    self.assertIn("reached runtime probe", probe.stdout)
+                else:
+                    self.assertEqual(probe.returncode, 2, probe.stdout + probe.stderr)
+                    self.assertIn("Running verifier Pod must preserve", probe.stderr)
+                    self.assertNotIn("reached runtime probe", probe.stdout)
 
         # Launch the frozen entry points with the inputs from the Pod template
         # accepted by the preflight, stopping at each workload's setup boundary.

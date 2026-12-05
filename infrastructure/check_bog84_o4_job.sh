@@ -75,6 +75,7 @@ if [ -n "$prepare" ]; then
     retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
+selection=${retry_preflight:-$prepare}
 # The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
 journey_params='
     def params:
@@ -127,16 +128,17 @@ kube() {
 }
 
 same_retry_inputs() {
-    printf '%s\n' "$1" "$2" | jq -es --arg retry "$retry_preflight" "$journey_params"'
+    printf '%s\n' "$1" "$2" | jq -es --arg retry "$selection" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
             params as $env | {
-                journeys: journeys($env),
+                mode: param($env; "MODE"), journeys: journeys($env),
                 image, repository: ($env.KSLIP_REPOSITORY // $env.SLIPWAY_REPOSITORY // param($env; "REPOSITORY")),
                 branch: ($env.KSLIP_CANDIDATE_BRANCH // $env.SLIPWAY_CANDIDATE_BRANCH // param($env; "BRANCH")),
                 commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
             } +
-            (if $retry == "o2" then {
-                clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY")
+            (if $retry == "o2" or o2_retry(journeys($env)) then {
+                clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY"),
+                workdir: param($env; "BOG84_WORKDIR")
             } elif $retry == "o4" then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
                 host: param($env; "BOG84_HOST")
@@ -386,7 +388,6 @@ elif [ -n "$retry_preflight" ]; then
 else
     job_spec=$(kube -n "$namespace" get job "$job" -o json) || exit 2
 fi
-selection=${retry_preflight:-$prepare}
 qualified_job() {
     printf '%s\n' "$1" | jq -e --arg prepare "$selection" "$journey_params"'
     .kind == "Job" and (.spec.template.spec as $pod |
@@ -537,16 +538,24 @@ fi
 echo "Bog 8.4 benchmark Job resources, worker and claim verified for $namespace/$job"
 if "$runtime"; then
     uid=$(printf '%s\n' "$job_spec" | jq -er '.metadata.uid') || exit 2
-    pod=$(kube -n "$namespace" get pods -l "batch.kubernetes.io/controller-uid=$uid" -o json |
+    live_pod=$(kube -n "$namespace" get pods -l "batch.kubernetes.io/controller-uid=$uid" -o json |
         jq -er --arg uid "$uid" '
             [.items[] | select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller == true) and
                 .status.qosClass == "Guaranteed" and
                 any(.status.containerStatuses[]?; .name == "verify" and .state.running != null))]
-            | if length == 1 then .[0].metadata.name else empty end
+            | if length == 1 then .[0] else empty end
         ') || {
         echo "Expected one running Guaranteed verifier pod owned by Job $namespace/$job" >&2
         exit 2
     }
+    effective_job=$(printf '%s\n' "$live_pod" | jq -e '
+        select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
+    ') || exit 2
+    if ! qualified_job "$effective_job" || ! same_retry_inputs "$job_spec" "$effective_job"; then
+        echo "Running verifier Pod must preserve the Job's four-CPU provisioning, fixture mounts and pinned inputs" >&2
+        exit 2
+    fi
+    pod=$(printf '%s\n' "$live_pod" | jq -er '.metadata.name') || exit 2
     kubectl --request-timeout=15s -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
 import os
 import re

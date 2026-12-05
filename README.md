@@ -187,8 +187,10 @@ four-CPU provisioning, and the required mounts. The standalone retry writes matc
 `KSLIP_PARAM_*` and `SLIPWAY_PARAM_*` values for the selected O2 comparators so the
 factory adapter and direct verifier entrypoint resolve the same inputs.
 After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
-to check the running verifier's CPU quota and affinity, scratch filesystem,
-comparator version, and fixture checksums.
+to check the running verifier. The checker first compares the live Pod's
+CPU resources, mounts, selected journeys and pinned inputs with its Job,
+then checks effective CPU quota and affinity, the scratch filesystem,
+comparator version, and fixture checksums inside the Pod.
 
 ### Bog 8.4 O4 benchmark Jobs
 
