@@ -403,8 +403,10 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
         inputs = {"KSLIP_PARAM_MODE": "journeys",
                   "KSLIP_PARAM_JOURNEYS": f"bog/8.4/O2/J1,{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
+                  "KSLIP_PARAM_REPOSITORY": "http://bog-git.kagent.svc.cluster.local/bog.git",
                   "KSLIP_PARAM_COMMIT": "1" * 40}
-        container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+        digest = "sha256:" + "a" * 64
+        container = {"name": "verify", "image": f"docker.io/library/bog-verifier@{digest}",
                      "env": [{"name": name, "value": value} for name, value in inputs.items()],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
@@ -486,13 +488,35 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
+        # The source cluster has a locally loaded image and no qualified worker.
+        # Export to a cluster that can pull the same image and reach the pinned source.
+        mirror = f"registry.example/bog-verifier@{digest}"
+        repository = "https://git.example/bog.git"
+        portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks",
+                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror)
+        portable_command = [checker, "--prepare-o2", "kagent", "archive-o2"]
+        portable = subprocess.run(portable_command, env=portable_env, check=True,
+                                  capture_output=True, text=True, timeout=5)
+        retry = json.loads(portable.stdout)
+        self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
+        [portable_verify] = retry["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(portable_verify["image"], mirror)
+        portable_inputs = {item["name"]: item["value"] for item in portable_verify["env"]}
+        self.assertEqual(portable_inputs, dict(job_env, KSLIP_PARAM_REPOSITORY=repository,
+                                               SLIPWAY_PARAM_REPOSITORY=repository))
+        invalid = subprocess.run(portable_command, env=dict(portable_env, BOG84_RETRY_IMAGE=mirror[:-1] + "b"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+        self.assertIn("mirror of the original verifier image digest", invalid.stderr)
+
         old_limit = int(container["resources"]["limits"]["cpu"])
-        cpu_limit = int(result["resources"]["limits"]["cpu"])
+        cpu_limit = int(portable_verify["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
                                          (str(cpu_limit * 100000), cpu_limit)),
-                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=job_env)
-        density_mount, = (mount for mount in result["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
-        self.check_bog84_density_launch(job_env=job_env, bundle_subpath=density_mount["subPath"],
+                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=portable_inputs)
+        density_mount, = (mount for mount in portable_verify["volumeMounts"]
+                          if mount["mountPath"] == "/fixtures/density")
+        self.check_bog84_density_launch(job_env=portable_inputs, bundle_subpath=density_mount["subPath"],
                                         provision=True)
 
         result["volumeMounts"] = [mount for mount in result["volumeMounts"]

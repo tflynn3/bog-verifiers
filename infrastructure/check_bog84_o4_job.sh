@@ -40,7 +40,8 @@ case "$1" in
 esac
 retry_namespace=
 retry_repository=
-if [ "$prepare" = o1 ] || [ "$prepare" = o4 ]; then
+retry_image=
+if [ -n "$prepare" ]; then
     retry_namespace=${BOG84_RETRY_NAMESPACE:-}
     retry_repository=${BOG84_RETRY_REPOSITORY:-}
     case "$retry_namespace" in
@@ -52,6 +53,9 @@ if [ "$prepare" = o1 ] || [ "$prepare" = o4 ]; then
         echo "BOG84_RETRY_NAMESPACE must be at most 63 characters" >&2
         exit 2
     }
+fi
+if [ "$prepare" = o2 ]; then
+    retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
 # The factory entrypoint copies KSLIP_* over matching SLIPWAY_* variables.
@@ -194,7 +198,8 @@ if [ -n "$prepare" ]; then
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
     job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" \
-        --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" "$journey_params"'
+        --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" \
+        --arg retry_image "$retry_image" "$journey_params"'
         def clean_labels:
             del(.["batch.kubernetes.io/controller-uid"], .["batch.kubernetes.io/job-name"],
                 .["controller-uid"], .["job-name"]);
@@ -205,6 +210,14 @@ if [ -n "$prepare" ]; then
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
         if $retry_namespace != "" then .metadata.namespace = $retry_namespace else . end |
+        if $retry_image != "" then
+            (.spec.template.spec.containers[] | select(.name == "verify") | .image) |=
+                (if ($retry_image | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
+                    (split("@") | last) == ($retry_image | split("@") | last) and contains("@")
+                 then $retry_image
+                 else error("BOG84_RETRY_IMAGE must reference a mirror of the original verifier image digest")
+                 end)
+        else . end |
         .metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.spec.initContainers[]?.resources |=

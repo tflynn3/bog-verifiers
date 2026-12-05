@@ -221,8 +221,22 @@ infrastructure/check_bog84_o4_job.sh --prepare-o2 kagent "$failed_o2_job" > retr
 kubectl create -f retry-o2.json
 ```
 
-Use the name returned by `kubectl create` with
-`infrastructure/check_bog84_o4_job.sh --standalone --runtime kagent "$retry_job"`.
+If the source cluster lacks a qualified worker or local claim, export the
+Job for the qualified cluster. Set `BOG84_RETRY_NAMESPACE` to the destination
+namespace and, if necessary, `BOG84_RETRY_REPOSITORY` to a reachable Git
+endpoint serving the same branch and commit. If the verifier image was loaded
+locally in the source cluster, set `BOG84_RETRY_IMAGE` to a registry mirror
+with the original image digest. On the destination worker, run
+`infrastructure/provision_bog84_density.sh --check /srv/bog-84-workload` as
+root for O2/J3. Then check the destination cluster before submitting the retry.
+
+```sh
+KUBECONFIG="$qualified_kubeconfig" infrastructure/check_bog84_o4_job.sh --standalone --preflight "$retry_namespace"
+KUBECONFIG="$qualified_kubeconfig" kubectl create -f retry-o2.json
+```
+
+Use the name returned by `kubectl create` with `--standalone --runtime`
+in the same cluster and namespace.
 This standalone run produces its own Job logs. For the managed delivery gate,
 roll out the patched controller on the qualified cluster and submit a fresh
 workflow run.
