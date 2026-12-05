@@ -1,0 +1,30 @@
+# Apply before creation to a verifier Job that includes the local O1/J3 run.
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: bog-linux-01
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      volumes:
+        - name: bog-84-workload
+          persistentVolumeClaim:
+            claimName: bog-84-workload
+      containers:
+        - name: verify
+          resources:
+            requests:
+              cpu: "4"
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 1Gi
+          env:
+            - name: BOG84_O4_WORKLOAD
+              value: /bog-workload
+          volumeMounts:
+            - name: bog-84-workload
+              mountPath: /bog-workload
+              subPath: scratch

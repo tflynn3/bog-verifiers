@@ -108,11 +108,14 @@ if ! printf '%s\n' "$job_spec" | jq -e '
          else true end)
      else true end)
 ' >/dev/null; then
-    cpu=$(printf '%s\n' "$job_spec" | jq -r '
-        .spec.template.spec.containers[] | select(.name == "verify") |
-        "request=\(.resources.requests.cpu // "unset") limit=\(.resources.limits.cpu // "unset")"
+    provisioning=$(printf '%s\n' "$job_spec" | jq -r '
+        .spec.template.spec as $pod |
+        ($pod.containers[] | select(.name == "verify")) as $verify |
+        ([$verify.volumeMounts[]? | select(.mountPath == "/bog-workload") | .name] | first) as $mount |
+        ([$pod.volumes[]? | select(.name == $mount) | .persistentVolumeClaim.claimName] | first) as $claim |
+        "node=\($pod.nodeSelector["kubernetes.io/hostname"] // "unset") workloadClaim=\($claim // "unset") cpuRequest=\($verify.resources.requests.cpu // "unset") cpuLimit=\($verify.resources.limits.cpu // "unset")"
     ')
-    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (CPU ${cpu:-unknown}; expected request=4 limit=4). Controller image: ${image:-unknown}. Check a newly created Job after the patched rollout." >&2
+    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning (${provisioning:-no verify container}). Expected node=bog-linux-01 workloadClaim=bog-84-workload cpuRequest=4 cpuLimit=4. Controller image: ${image:-unknown}. Check a newly created Job after the patched rollout." >&2
     failed=1
 fi
 

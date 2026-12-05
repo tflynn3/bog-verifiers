@@ -68,6 +68,44 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
+    def test_bog84_o1_intake_job_patch_preserves_workflow_inputs(self):
+        base = Path(self.tmp.name)
+        manifest = base / "job.json"
+        inputs = [{"name": "KSLIP_PARAM_MODE", "value": "journeys"},
+                  {"name": "KSLIP_PARAM_JOURNEYS", "value": "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3"}]
+        security = {"seccompProfile": {"type": "RuntimeDefault"}}
+        container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+                     "env": inputs, "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
+                                                  "limits": {"cpu": "1", "memory": "1Gi"}}}
+        manifest.write_text(json.dumps({
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "local-intake"},
+            "spec": {"template": {"spec": {"containers": [container], "securityContext": security,
+                                          "restartPolicy": "Never"}}},
+        }))
+        proc = subprocess.run(
+            ["kubectl", "patch", "--local", "--type=strategic", "-f", str(manifest),
+             "--patch-file", str(ROOT / "infrastructure/bog-8.4-o1-j3-job.patch.yaml"), "-o", "json"],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+        pod = json.loads(proc.stdout)["spec"]["template"]["spec"]
+        [verify_container] = pod["containers"]
+        self.assertEqual(pod["securityContext"],
+                         dict(security, runAsNonRoot=True, runAsUser=65532, runAsGroup=65532))
+        self.assertEqual(verify_container["image"], container["image"])
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
+        self.assertEqual(pod["volumes"], [
+            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload"}},
+        ])
+        self.assertEqual(verify_container["resources"],
+                         {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
+        self.assertCountEqual(verify_container["env"], [
+            *inputs, {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
+        ])
+        self.assertEqual(verify_container["volumeMounts"], [
+            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
+        ])
+
     @unittest.skipUnless(shutil.which("jq"), "requires jq for the Kubernetes Job checker")
     def test_bog84_controller_rollout_requires_worker_claim_and_matching_digest(self):
         base = Path(self.tmp.name)

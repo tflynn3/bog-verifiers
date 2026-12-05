@@ -156,11 +156,27 @@ infrastructure/check_bog84_o4_job.sh --runtime kagent "$job"
 
 The preflight checks that the worker advertises at least four allocatable CPUs.
 The Job check verifies resources, worker and bound claim. A one-CPU Job
-reports its actual CPU request and limit and exits with status 2.
+reports its actual node selector, workload claim, CPU request and CPU limit
+and exits with status 2.
 Run the runtime check while the verifier Pod is running. It checks the
 owned Pod for Guaranteed QoS and runs the frozen CPU qualification inside
 the verifier container. It also checks the writable ext4 workspace and
 the ClickHouse version or density bundle readability when required, without starting a benchmark.
+
+For a standalone verifier Job manifest that includes the local O1/J3, apply
+the [strategic merge patch](../infrastructure/bog-8.4-o1-j3-job.patch.yaml)
+before creation. It uses the same worker, claim and ext4 scratch as the
+managed Job and preserves the pinned verifier image and journey list.
+
+```sh
+kubectl patch --local --type=strategic -f verifier-job.yaml \
+  --patch-file infrastructure/bog-8.4-o1-j3-job.patch.yaml -o yaml
+```
+
+The patch sets the verifier's UID/GID to 65532. If the Job uses init
+containers, match each container's CPU and memory requests
+to its limits for Guaranteed QoS. For controller-generated Jobs, deploy the
+patched controller so newly created Jobs receive the provisioning.
 
 To smoke test the frozen O1/J3, O2/J2 and O4 entry points on the existing Linux runner,
 run this from the verifier checkout. It runs the real affinity and workspace
