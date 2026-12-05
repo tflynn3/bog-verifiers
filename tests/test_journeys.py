@@ -115,8 +115,8 @@ class JourneysTest(unittest.TestCase):
             printf '%s\\n' "$*" >> "$KUBE_CALLS"
             case " $* " in
                 *" get node "*)
-                    [ "$KUBE_WORKER" = ready ] || exit 1
-                    printf '%s\\n' '{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}'
+                    [ "$KUBE_WORKER" != absent ] || exit 1
+                    printf '{"metadata":{"labels":{"kubernetes.io/hostname":"%s"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}\\n' "$KUBE_WORKER"
                     ;;
                 *" get pvc "*) printf '{"status":{"phase":"%s"}}\\n' "$KUBE_CLAIM" ;;
                 *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
@@ -127,11 +127,12 @@ class JourneysTest(unittest.TestCase):
         digest = "registry.example/kslip@sha256:" + "a" * 64
         command = [str(ROOT / "infrastructure" / "check_bog84_o4_job.sh"), "--rollout", "kagent"]
         for worker, claim, target, controller, expected, sets_image in (
-            ("ready", "Bound", "registry.example/kslip:latest", digest, 2, False),
+            ("bog-linux-01", "Bound", "registry.example/kslip:latest", digest, 2, False),
             ("absent", "Bound", digest, digest, 2, False),
-            ("ready", "Pending", digest, digest, 2, False),
-            ("ready", "Bound", digest, "ghcr.io/kslip-dev/kslip:v0.3.1", 2, True),
-            ("ready", "Bound", digest, digest, 0, True),
+            ("wrong-hostname-label", "Bound", digest, digest, 2, False),
+            ("bog-linux-01", "Pending", digest, digest, 2, False),
+            ("bog-linux-01", "Bound", digest, "ghcr.io/kslip-dev/kslip:v0.3.1", 2, True),
+            ("bog-linux-01", "Bound", digest, digest, 0, True),
         ):
             with self.subTest(worker=worker, claim=claim, target=target, controller=controller):
                 calls.write_text("")
@@ -330,8 +331,10 @@ class JourneysTest(unittest.TestCase):
                 filesystem_probe = (nullcontext() if native else
                                     patch.object(journeys.subprocess, "check_output", return_value="ext4"))
                 with filesystem_probe, patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
+                                             "KSLIP_RUN_UID": "benchmark-job",
                                              "SLIPWAY_PARAM_BOG84_HOST": "bog-linux-01",
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": "",
+                                             "KSLIP_PARAM_BOG84_WORKDIR": "",
                                              "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
                                              "SLIPWAY_PARAM_JOURNEYS": ",".join(ids),
                                              "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"}), \

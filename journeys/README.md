@@ -154,14 +154,19 @@ infrastructure/check_bog84_o4_job.sh kagent "$job"
 infrastructure/check_bog84_o4_job.sh --runtime kagent "$job"
 ```
 
-The preflight checks that the worker advertises at least four allocatable CPUs.
+The preflight checks the worker's hostname label and at least four allocatable CPUs.
 The Job check verifies resources, worker and bound claim. A one-CPU Job
 reports its actual node selector, workload claim, CPU request and CPU limit
 and exits with status 2.
 Run the runtime check while the verifier Pod is running. It checks the
 owned Pod for Guaranteed QoS and runs the frozen CPU qualification inside
-the verifier container. It also checks the writable ext4 workspace and
-the ClickHouse version or density bundle readability when required, without starting a benchmark.
+the verifier container. It also creates a private directory on the effective
+ext4 workspace and checks the ClickHouse version or density bundle readability
+when required, without starting a benchmark.
+
+For installations using the Slipway controller, the
+[Slipway controller patch](../infrastructure/slipway-bog-8.4-o4-job.patch)
+adds the claim and four CPUs to local O1/J3 and the O4 benchmark Jobs.
 
 For a standalone verifier Job manifest that includes the local O1/J3, apply
 the [strategic merge patch](../infrastructure/bog-8.4-o1-j3-job.patch.yaml)

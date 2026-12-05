@@ -32,10 +32,11 @@ fi
 if ! kube get node bog-linux-01 -o json | jq -e '
     def millicpu:
         if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end;
+    .metadata.labels["kubernetes.io/hostname"] == "bog-linux-01" and
     .spec.unschedulable != true and any(.status.conditions[]; .type == "Ready" and .status == "True") and
     ((.status.allocatable.cpu // "0") | millicpu >= 4000)
 ' >/dev/null; then
-    echo "Expected a Ready, schedulable bog-linux-01 worker with at least four allocatable CPUs" >&2
+    echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=bog-linux-01 with at least four allocatable CPUs" >&2
     failed=1
 fi
 if ! kube -n "$namespace" get pvc bog-84-workload -o json |
@@ -138,20 +139,22 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
 
 sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
 from bench import cpus, tool
-from journeys import BOG84_DENSITY, bog84_density_bundle
+from journeys import (BOG84_DENSITY, BOG84_O4_WORKLOAD_ENV, BOG84_WORKDIR_PARAM,
+                      bog84_density_bundle, bog84_intake_root)
 
 cpus()
-work = Path(os.environ["BOG84_O4_WORKLOAD"])
-if os.getuid() != 65532 or not os.access(work, os.W_OK | os.X_OK):
-    raise RuntimeError(f"expected UID 65532 with write access to {work}")
-fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", work], text=True).strip()
-if fs != "ext4":
-    raise RuntimeError(f"expected ext4 at {work}, got {fs}")
+if os.getuid() != 65532:
+    raise RuntimeError("expected verifier UID 65532")
+configured = (os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+              or os.environ[BOG84_O4_WORKLOAD_ENV])
+work = bog84_intake_root(configured, None, managed=True)
+with tempfile.TemporaryDirectory(prefix="bog-journey-", dir=work):
+    print(f"Verifier UID 65532 can create a private workspace on ext4 at {work}")
 ids = {value.strip() for value in os.environ["KSLIP_PARAM_JOURNEYS"].split(",")}
 if BOG84_DENSITY in ids:
     root = bog84_density_bundle(os.environ)
