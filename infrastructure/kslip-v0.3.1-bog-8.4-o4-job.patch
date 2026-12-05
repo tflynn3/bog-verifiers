@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,98 @@
+@@ -423,7 +423,99 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -92,6 +92,7 @@
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
++		setParam("BOG84_DENSITY", "/fixtures/density")
 +	}
 +	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
@@ -106,7 +107,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,158 @@
 +package workflow
 +
 +import (
@@ -225,7 +226,11 @@
 +			if envValues["KSLIP_PARAM_BOG84_WORKDIR"] != wantWorkdir {
 +				t.Fatalf("expected workspace %q, got %+v", wantWorkdir, envValues)
 +			}
-+			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool || envValues["KSLIP_PARAM_BOG84_DENSITY"] != tc.density {
++			wantDensity := tc.density
++			if slices.Contains(ids, "bog/8.4/O2/J3") && wantDensity == "" {
++				wantDensity = "/fixtures/density"
++			}
++			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool || envValues["KSLIP_PARAM_BOG84_DENSITY"] != wantDensity {
 +				t.Fatalf("incorrect comparator parameter: %+v", envValues)
 +			}
 +		})

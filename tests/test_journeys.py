@@ -685,6 +685,7 @@ class JourneysTest(unittest.TestCase):
         job_env = {item["name"]: item["value"] for item in result["env"]}
         self.assertEqual(job_env, dict(
             inputs, BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+            KSLIP_PARAM_BOG84_DENSITY="/fixtures/density",
         ))
         self.assertCountEqual(result["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
@@ -732,6 +733,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["spec"], pod_spec)
         for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
                                        ("density", "O2/J3 requires the density bundle"),
+                                       ("image", "O2 retry Job admission must preserve"),
                                        ("journey selection", "O2 retry Job admission must preserve")):
             with self.subTest(admission_regression=regression):
                 admitted = json.loads(portable.stdout)
@@ -743,6 +745,8 @@ class JourneysTest(unittest.TestCase):
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
+                elif regression == "image":
+                    verify_container["image"] = mirror[:-1] + "b"
                 else:
                     next(item for item in verify_container["env"]
                          if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
@@ -752,7 +756,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(diagnostic, blocked.stderr)
         admitted_file.write_text(json.dumps(retry))
-        for regression in ("cpu", "density", "journey selection"):
+        for regression in ("cpu", "density", "density path", "journey selection"):
             with self.subTest(pod_admission_regression=regression):
                 admitted = json.loads(json.dumps(pod_spec))
                 [verify_container] = admitted["containers"]
@@ -763,6 +767,11 @@ class JourneysTest(unittest.TestCase):
                         mount for mount in verify_container["volumeMounts"]
                         if mount["mountPath"] != "/fixtures/density"
                     ]
+                elif regression == "density path":
+                    # A path on the scratch mount can pass the volume check,
+                    # but would make the harness read a different bundle.
+                    next(item for item in verify_container["env"]
+                         if item["name"] == "KSLIP_PARAM_BOG84_DENSITY")["value"] = "/bog-workload/density"
                 else:
                     next(item for item in verify_container["env"]
                          if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
@@ -1433,12 +1442,17 @@ class JourneysTest(unittest.TestCase):
             return run([*command[:2], "-c", smoke, *command[2:]], **kwargs)
 
         reached = "O2/J3 read the verified bundle and reached archive setup"
-        for canonical, managed, expected, launched in (
+        parameter = (job_env or {}).get("KSLIP_PARAM_BOG84_DENSITY")
+        admitted_path = str(bundle) if parameter == "/fixtures/density" else parameter
+        cases = [
             ("", str(bundle / "missing"), "check the density bundle at", False),
             ("", str(bundle), reached, True),
             (str(bundle), str(bundle / "ignored"), reached, True),
             ("", "", reached, True),
-        ):
+        ]
+        if admitted_path is not None:
+            cases.append(("", admitted_path, reached, True))
+        for canonical, managed, expected, launched in cases:
             with self.subTest(canonical=canonical, managed=managed), \
                  patch.dict(os.environ, {**(job_env or {}), "BOG84_O4_WORKLOAD": str(bundle.parent),
                                          "KSLIP_PARAM_BOG84_DENSITY": managed,

@@ -111,10 +111,14 @@ kube() {
     kubectl --request-timeout=5s "$@"
 }
 
-same_journeys() {
-    printf '%s\n' "$1" "$2" | jq -es "$journey_params"'
+same_retry_inputs() {
+    printf '%s\n' "$1" "$2" | jq -es --arg retry "$retry_preflight" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
-            params | journeys(.)) | length == 2 and .[0] == .[1]
+            params as $env | {journeys: journeys($env)} +
+            if $retry == "o2" then {
+                image, commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT")),
+                clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY")
+            } else {} end) | length == 2 and .[0] == .[1]
     ' >/dev/null
 }
 
@@ -223,6 +227,11 @@ if [ -n "$prepare" ]; then
         def mount($path; $subpath):
             .volumeMounts |= (map(select(.mountPath != $path)) +
                 [{name: "bog-84-workload", mountPath: $path, subPath: $subpath, readOnly: true}]);
+        def set_param($env; $key; $value):
+            # The factory kslip entrypoint copies KSLIP_* over SLIPWAY_*.
+            ((if ($env | has("KSLIP_PARAM_MODE")) then "KSLIP_PARAM_"
+              else "SLIPWAY_PARAM_" end) + $key) as $name |
+            .env |= (map(select(.name != $name)) + [{name: $name, value: $value}]);
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         .metadata |= ({generateName: ("bog84-" + $prepare + "-retry-"), namespace, labels}
             | with_entries(select(.value != null))) |
@@ -277,16 +286,14 @@ if [ -n "$prepare" ]; then
                     ($tool == "" or $tool == "/bog-tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
                      if $tool == "" then
-                         # The factory kslip entrypoint copies KSLIP_* over SLIPWAY_*.
-                         (if ($env | has("KSLIP_PARAM_MODE")) then
-                             "KSLIP_PARAM_BOG84_CLICKHOUSE"
-                          else "SLIPWAY_PARAM_BOG84_CLICKHOUSE" end) as $name |
-                         .env |= (map(select(.name != $name)) +
-                             [{name: $name, value: "/bog-tools/clickhouse"}])
+                         set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                      else . end
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) and ($density == "" or $density == "/fixtures/density") then
-                     mount("/fixtures/density"; "density")
+                     mount("/fixtures/density"; "density") |
+                     if $density == "" then
+                         set_param($env; "BOG84_DENSITY"; "/fixtures/density")
+                     else . end
                  else . end)
         else . end
     ') || exit 2
@@ -298,8 +305,8 @@ elif [ -n "$retry_preflight" ]; then
     job_spec=$(kube -n "$namespace" create --dry-run=server -f "$job" -o json) || exit 2
     if [ "$retry_preflight" = o2 ] || [ "$retry_preflight" = o4 ]; then
         requested_job=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
-        if ! same_journeys "$requested_job" "$job_spec"; then
-            echo "O${retry_preflight#o} retry Job admission must preserve the selected journeys" >&2
+        if ! same_retry_inputs "$requested_job" "$job_spec"; then
+            echo "O${retry_preflight#o} retry Job admission must preserve the selected journeys and pinned benchmark inputs" >&2
             exit 2
         fi
     fi
@@ -444,8 +451,8 @@ if [ -n "$retry_preflight" ]; then
            ! effective_job=$(printf '%s\n' "$admitted_pod" | jq -e '
                select(.kind == "Pod") | {kind: "Job", spec: {template: {spec}}}
            ') || ! qualified_job "$effective_job" ||
-       ! same_journeys "$job_spec" "$effective_job"; then
-        echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys, UID/GID 65532 and four-CPU benchmark provisioning" >&2
+       ! same_retry_inputs "$job_spec" "$effective_job"; then
+        echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys and pinned benchmark inputs, UID/GID 65532 and four-CPU benchmark provisioning" >&2
         exit 2
     fi
     echo "Bog 8.4 O${retry_preflight#o} retry admission, Job resources, worker and claim verified in $namespace"

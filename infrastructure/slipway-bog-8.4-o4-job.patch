@@ -9,7 +9,7 @@
  		Namespace: key.Namespace, Name: key.Name, OwnerReferences: []metav1.OwnerReference{s.owner()},
  		Spec: batchv1.JobSpec{
  			BackoffLimit: new(int32(0)), ActiveDeadlineSeconds: &seconds,
-@@ -372,5 +372,89 @@
+@@ -372,5 +372,90 @@
  				Containers: []corev1.Container{container},
  			}},
  		},
@@ -91,6 +91,7 @@
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
++		setParam("BOG84_DENSITY", "/fixtures/density")
 +	}
 +	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
@@ -102,7 +103,7 @@
 
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,106 @@
 +package workflow
 +
 +import (
@@ -196,7 +197,11 @@
 +				env["SLIPWAY_PARAM_BOG84_WORKDIR"] != "/bog-workload" {
 +				t.Fatalf("missing explicit ext4 workspace: %+v", env)
 +			}
-+			if env["SLIPWAY_PARAM_BOG84_DENSITY"] != tc.bundle {
++			wantDensity := tc.bundle
++			if tc.density && wantDensity == "" {
++				wantDensity = "/fixtures/density"
++			}
++			if env["SLIPWAY_PARAM_BOG84_DENSITY"] != wantDensity {
 +				t.Fatalf("incorrect density parameter: %+v", env)
 +			}
 +			if tc.clickhouse && env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] != "/bog-tools/clickhouse" {

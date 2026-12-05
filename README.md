@@ -134,7 +134,8 @@ limits four CPUs on `bog-linux-01` and uses the namespace's
 [`bog-84-workload` local claim](infrastructure/bog-8.4-o4-storage.yaml). O2/J2
 uses the pinned ClickHouse comparator from the claim's `tools` directory.
 O2/J3 uses the frozen density bundle from the claim's `density` directory,
-mounted read-only at `/fixtures/density`.
+mounted read-only at `/fixtures/density`. The Job sets `BOG84_DENSITY` to that
+mount path unless the operator supplies a different bundle location.
 
 On the worker, publish ClickHouse 26.12.1.1370 and build the density bundle
 from the approved Loghub archives using the CLP Core executable. Verify the
@@ -163,7 +164,8 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 
 The preflight checks the worker and claim, then uses Kubernetes server-side
 dry runs for both the Job and its Pod template. It checks that Pod admission
-preserves the selected journeys, four-CPU provisioning, and the required mounts.
+preserves the selected journeys, pinned image and commit, benchmark input paths,
+four-CPU provisioning, and the required mounts.
 After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
 to check the running verifier's CPU quota and affinity, scratch filesystem,
 comparator version, and fixture checksums.
