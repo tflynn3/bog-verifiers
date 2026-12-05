@@ -100,7 +100,7 @@ prepare a retry from an existing Job and check the destination cluster, run
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
-infrastructure/check_bog84_o4_job.sh --standalone --preflight kagent
+infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
 ```
 
 If the source cluster lacks the qualified worker, prepare the retry for a
@@ -116,8 +116,12 @@ BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.
   BOG84_RETRY_IMAGE="registry.example/bog-verifier@$original_digest" \
   infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
 KUBECONFIG=/path/to/benchmark.kubeconfig \
-  infrastructure/check_bog84_o4_job.sh --standalone --preflight benchmarks
+  infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
+
+The preflight checks the destination worker and local claim, then uses server-side
+dry-run to check that admission preserves the scratch mount and four-CPU
+configuration. Submit the prepared Job after preflight succeeds.
 
 ### Bog 8.4 O2 benchmark Jobs
 

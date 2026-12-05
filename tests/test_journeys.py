@@ -181,6 +181,10 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
+                *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
             esac
@@ -210,7 +214,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(verify_container["image"], container["image"])
         self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
         self.assertEqual(pod["volumes"], [
-            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload"}},
+            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload", "readOnly": False}},
         ])
         self.assertEqual(verify_container["resources"],
                          {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
@@ -218,7 +222,7 @@ class JourneysTest(unittest.TestCase):
             *inputs, {"name": journeys.BOG84_O4_WORKLOAD_ENV, "value": "/bog-workload"},
         ])
         self.assertEqual(verify_container["volumeMounts"], [
-            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
+            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
         ])
         command = [str(check), "--manifest", str(manifest)]
         unpatched = subprocess.run(command, capture_output=True, text=True, timeout=5)
@@ -256,8 +260,45 @@ class JourneysTest(unittest.TestCase):
                                          "KSLIP_PARAM_REPOSITORY": repository,
                                          "SLIPWAY_PARAM_REPOSITORY": repository,
                                          journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
+        retry_file = base / "o1-retry.json"
+        admitted_file = base / "o1-admitted.json"
+        retry_file.write_text(portable.stdout)
+        destination_volume = self.bog84_local_volume()
+        destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        preflight = [str(check), "--preflight-o1", "benchmarks", str(retry_file)]
+        destination_env = dict(target_env, RETRY_FILE=str(retry_file), ADMITTED_JOB=str(admitted_file),
+                               WORKLOAD_PV=json.dumps(destination_volume))
+        admitted_file.write_text(portable.stdout)
+        checked = subprocess.run(preflight, env=destination_env, check=True,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("O1 retry admission", checked.stdout)
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
+        for regression in ("missing", "readonly"):
+            with self.subTest(admission_regression=regression):
+                admitted = json.loads(portable.stdout)
+                [verify] = admitted["spec"]["template"]["spec"]["containers"]
+                if regression == "missing":
+                    del verify["volumeMounts"]
+                else:
+                    verify["volumeMounts"][0]["readOnly"] = True
+                admitted_file.write_text(json.dumps(admitted))
+                blocked = subprocess.run(preflight, env=destination_env,
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("lacks Bog 8.4 benchmark provisioning", blocked.stderr)
+
+        # Replace stale mount flags when rebuilding an already patched Job.
+        [target_mount] = target_container["volumeMounts"]
+        target_mount.pop("subPath")
+        target_mount.update(subPathExpr="$(OLD_SCRATCH)", readOnly=True)
+        target_pod["volumes"][0]["persistentVolumeClaim"]["readOnly"] = True
+        admitted_file.write_text(json.dumps(target))
+        repaired = subprocess.run([str(check), "--prepare-o1", str(admitted_file)],
+                                  check=True, capture_output=True, text=True, timeout=5)
+        repaired_pod = json.loads(repaired.stdout)["spec"]["template"]["spec"]
+        self.assertEqual(repaired_pod["volumes"], pod["volumes"])
+        self.assertEqual(repaired_pod["containers"][0]["volumeMounts"], verify_container["volumeMounts"])
         for image in (mirror[:-1] + "b", "registry.example/bog-verifier:latest"):
             with self.subTest(image=image):
                 invalid = subprocess.run(portable_command,
