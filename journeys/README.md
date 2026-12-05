@@ -138,10 +138,12 @@ no explicit comparator parameter. The verifier adapter forwards the path
 as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
 A configured workspace must be writable. Local O1/J3 checks the filesystem
-before starting the frozen script. Without an explicit workspace, it finds
-`/bog-workload` when present and otherwise checks the verifier's work
-directory and temporary directory for native runs with ext4 scratch. Provisioning
-failures report an infrastructure error. Run the
+before starting the frozen script. Managed Jobs require the mounted
+`/bog-workload` or an explicitly configured workspace inside the verifier
+container. The runner accepts `KSLIP_PARAM_BOG84_WORKDIR` and
+`KSLIP_PARAM_BOG84_HOST` as aliases for the corresponding Slipway parameters.
+Native runs can also use ext4 scratch in the verifier's work or temporary
+directory. Provisioning failures report an infrastructure error. Run the
 preflight in the cluster that creates the verifier Jobs, with
 `patched_controller_image` set to the image reference rolled out above.
 Then submit a new workflow run and check its generated Job.

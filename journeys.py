@@ -129,10 +129,10 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_intake_root(configured, work):
+def bog84_intake_root(configured, work, *, managed=False):
     """Select local intake scratch before launching the frozen ext4 benchmark."""
     root = Path(configured) if configured else BOG84_WORKLOAD_MOUNT
-    if configured or root.exists():
+    if configured or managed or root.exists():
         roots = [root]
     else:
         roots = [Path(tempfile.gettempdir())]
@@ -140,6 +140,9 @@ def bog84_intake_root(configured, work):
             roots.insert(0, Path(work))
     checked = []
     for path in dict.fromkeys(roots):
+        if not path.is_dir():
+            checked.append(f"{path} is missing or is not a directory")
+            continue
         candidate = path.resolve(strict=True)
         filesystem = subprocess.check_output(
             ["findmnt", "-n", "-o", "FSTYPE", "--target", str(candidate)], text=True, timeout=3,
@@ -155,18 +158,19 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
-    bog84_host = os.environ.get(BOG84_HOST_PARAM) or "bog-linux-01"
+    bog84_host = os.environ.get(BOG84_HOST_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_HOST") or "bog-linux-01"
     bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or bog84_host == "bog-linux-01")
     bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
-        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or None
+        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
     bog84_local_intake = journey_id == BOG84_INTAKE and bog84_local
     extra = {"host": host} if observed else {}
     try:
         if bog84_local_intake:
-            bog84_root = bog84_intake_root(bog84_root, work)
+            managed = bool(os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID"))
+            bog84_root = bog84_intake_root(bog84_root, work, managed=managed)
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
                      tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -205,6 +209,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
         if bog84_root:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
+        if journey_id == BOG84_INTAKE:
+            env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
             if value:

@@ -138,24 +138,32 @@ class JourneysTest(unittest.TestCase):
                 runpy.run_path(script, run_name="__main__")
             """)
         run = subprocess.run
-        for host, configured, mount, filesystem, root, expected in (
-            ("bog-linux-01", "", managed, "overlay", managed, f"{managed} is overlay"),
-            ("bog-linux-01", "", managed, "ext4", managed, "reached intake setup"),
-            ("bog-linux-01", "", work / "absent", "ext4", work, "reached intake setup"),
-            ("bog-linux-01", str(cloud), managed, "overlay", cloud, f"{cloud} is overlay"),
-            ("gcp-us-central1", "", managed, "ext4", None, "requires the provisioned Local SSD workspace"),
-            ("gcp-us-central1", str(cloud), managed, "xfs", cloud, "reached intake setup"),
+        absent = work / "absent"
+        for run_uid, host, configured, mount, filesystem, root, expected in (
+            ("job", "", "", absent, "ext4", None, f"{absent} is missing"),
+            ("job", "", "", managed, "overlay", managed, f"{managed} is overlay"),
+            ("job", "", "", managed, "ext4", managed, "reached intake setup"),
+            ("job", "", str(cloud), absent, "ext4", cloud, "reached intake setup"),
+            ("", "", "", absent, "ext4", work, "reached intake setup"),
+            ("", "bog-linux-01", str(cloud), managed, "overlay", cloud, f"{cloud} is overlay"),
+            ("job", "gcp-us-central1", "", managed, "ext4", None, "requires the provisioned Local SSD workspace"),
+            ("job", "gcp-us-central1", str(cloud), managed, "xfs", cloud, "reached intake setup"),
         ):
-            with self.subTest(host=host, configured=configured, mount=mount, filesystem=filesystem):
+            with self.subTest(run_uid=run_uid, host=host, configured=configured, mount=mount, filesystem=filesystem):
                 def start_child(command, **kwargs):
+                    self.assertEqual(kwargs["env"]["SLIPWAY_PARAM_BOG84_HOST"], host or "bog-linux-01")
                     if root:
                         self.assertEqual(Path(kwargs["cwd"]).parent, root)
                         self.assertEqual(kwargs["env"]["SLIPWAY_PARAM_BOG84_WORKDIR"], kwargs["cwd"])
                     return run([*command[:2], "-c", smoke, filesystem, *command[2:]], **kwargs)
 
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": "",
-                                             "SLIPWAY_PARAM_BOG84_HOST": host,
-                                             "SLIPWAY_PARAM_BOG84_WORKDIR": configured}), \
+                                             "SLIPWAY_RUN_UID": "",
+                                             "KSLIP_RUN_UID": run_uid,
+                                             "SLIPWAY_PARAM_BOG84_HOST": "",
+                                             "SLIPWAY_PARAM_BOG84_WORKDIR": "",
+                                             "KSLIP_PARAM_BOG84_HOST": host,
+                                             "KSLIP_PARAM_BOG84_WORKDIR": configured}), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
                      patch.object(journeys.subprocess, "check_output", return_value=filesystem) as probe, \
                      patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
@@ -163,12 +171,12 @@ class JourneysTest(unittest.TestCase):
                                                      timeout=3, work=work)
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
-                if host == "bog-linux-01":
+                if host != "gcp-us-central1" and root:
                     probe.assert_called_once_with(["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)],
                                                   text=True, timeout=3)
                 else:
                     probe.assert_not_called()
-                if filesystem == "overlay":
+                if filesystem == "overlay" or (run_uid and mount == absent and not configured):
                     child.assert_not_called()
                     self.assertIn("bog-84-workload claim", result["diagnostic"])
                     self.assertEqual(journeys.summarize([result])[0], 2)
