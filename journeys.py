@@ -38,6 +38,7 @@ BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
 BOG84_O4_JOURNEYS = {"bog/8.4/O4/J1", "bog/8.4/O4/J2"}
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
+BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 
 
 def requested_journeys(raw):
@@ -195,8 +196,12 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                               f"receipts={refusal['receipt_count']}/{refusal['total_batches']}; "
                               f"missing denominators={missing}")
             return result
+        diagnostic = f"journey harness exited {proc.returncode}: {message}"
+        if journey_id in BOG84_O4_JOURNEYS and BOG84_O4_CPU_ERROR in message:
+            diagnostic += ("; managed O4 Jobs need a four-CPU request and limit from the "
+                           "patched kslip controller and four CPUs in the verifier's affinity")
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
-                "diagnostic": f"journey harness exited {proc.returncode}: {message}", **extra}
+                "diagnostic": diagnostic, **extra}
 
 
 def run_journeys(ids, registry, binary, corpus=CORPUS_DIR, timeout=DEFAULT_TIMEOUT, directory=None, *, work=None):

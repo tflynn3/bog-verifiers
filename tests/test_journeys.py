@@ -107,23 +107,30 @@ class JourneysTest(unittest.TestCase):
         run = subprocess.run
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()
-        for suffix, expected in outcomes.items():
-            journey_id = f"bog/8.4/O4/{suffix}"
-            for limit, diagnostic in (("100000", "cgroup CPU quota is 100000/100000"),
-                                      ("400000", expected)):
+        ids = [f"bog/8.4/O4/{suffix}" for suffix in outcomes]
+        for limit in ("100000", "400000"):
+            with self.subTest(quota=limit):
                 def start_child(command, **kwargs):
                     return run([*command[:2], "-c", smoke, limit, *command[2:]], **kwargs)
 
-                with self.subTest(journey=suffix, quota=limit), \
-                     patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
+                with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
                                              "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child):
-                    results = journeys.run_journeys([journey_id], registry, self.binary,
+                    results = journeys.run_journeys(ids, registry, self.binary,
                                                    directory=directory, timeout=5)
-                    self.assertEqual(results[0]["status"], "infra_error", results)
-                    self.assertIn("journey harness exited 2: harness error: ", results[0]["diagnostic"])
-                    self.assertIn(diagnostic, results[0]["diagnostic"])
-                    self.assertEqual(list(workload.iterdir()), [])
+                self.assertEqual([entry["name"] for entry in results], ids)
+                self.assertEqual(journeys.summarize(results)[0], 2)
+                for result, expected in zip(results, outcomes.values()):
+                    self.assertEqual(result["status"], "infra_error", result)
+                    diagnostic = result["diagnostic"]
+                    self.assertIn("journey harness exited 2: harness error: ", diagnostic)
+                    if limit == "100000":
+                        self.assertIn("cgroup CPU quota is 100000/100000", diagnostic)
+                        self.assertIn("patched kslip controller", diagnostic)
+                    else:
+                        self.assertIn(expected, diagnostic)
+                        self.assertNotIn("patched kslip controller", diagnostic)
+                self.assertEqual(list(workload.iterdir()), [])
 
     def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
         directory = ROOT / "journeys"

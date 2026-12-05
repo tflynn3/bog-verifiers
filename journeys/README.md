@@ -105,8 +105,9 @@ Roll out that image to the `controller` container in
 `kslip-system/deployment/kslip-controller`. Rebuilding the verifier image
 alone leaves the stock controller's one-CPU limit in place. The patched
 controller sets a four-CPU request and limit on `bog-blackbox` journey Jobs
-selecting O4/J1 or O4/J2. The local volume's node affinity requires a
-schedulable `bog-linux-01` worker in the cluster that creates those Jobs.
+selecting O4/J1 or O4/J2 and selects `bog-linux-01`. The cluster that creates
+the Jobs must have that worker Ready and schedulable, with four CPUs
+available and the pinned verifier image available for its architecture.
 
 On the schedulable `bog-linux-01` worker, back `/srv/bog-84-workload` with
 ext4. Create a `scratch` subdirectory writable by UID 65532, and install the
@@ -114,11 +115,16 @@ executable Linux ClickHouse 26.12.1.1370 multicall binary as
 `tools/clickhouse`. Apply the [local volume and claim](../infrastructure/bog-8.4-o4-storage.yaml)
 in the verifier Job namespace (the supplied manifest uses `kagent`). The
 Job binds `scratch` at `/bog-workload`, passes that directory to the runner as
-`BOG84_O4_WORKLOAD`, and mounts ClickHouse read-only on PATH for O4/J2. The
+`BOG84_O4_WORKLOAD`. For O4/J2 the Job mounts the tools directory read-only
+and sets `KSLIP_PARAM_BOG84_CLICKHOUSE=/bog-tools/clickhouse` when there is
+no explicit comparator parameter. The verifier adapter forwards the path
+as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
 A missing or unwritable mount produces an infrastructure error. Confirm the
 claim is Bound, then use a new workflow run to pick up the controller change.
-Inspect the new Job for a four-CPU request and limit and the workload claim.
+Inspect the new Job for a four-CPU request and limit, the node selector,
+and the workload claim. If a new Job still has a one-CPU limit, check the
+image on `kslip-system/deployment/kslip-controller` and its rollout status.
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.
