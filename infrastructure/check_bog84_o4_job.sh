@@ -16,7 +16,7 @@ if [ "${1:-}" = --runtime ]; then
     shift
 fi
 if [ "$#" -ne 2 ] || { { "$runtime" || "$standalone"; } && [ "${1#--}" != "$1" ]; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2} JOB_FILE" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--preflight|--rollout} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE" >&2
     exit 2
 fi
 
@@ -24,7 +24,7 @@ namespace=$1
 job=$2
 case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
-    --prepare-o1|--prepare-o2) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
+    --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
     --rollout) rollout=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
@@ -99,7 +99,7 @@ if [ -n "$prepare" ]; then
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     case "$prepare" in
         o1) patch=bog-8.4-o1-j3-job.patch.yaml ;;
-        o2) patch=bog-8.4-o2-job.patch.yaml ;;
+        o2|o4) patch=bog-8.4-o2-job.patch.yaml ;;
     esac
     # A saved Job may include server identity and a selector tied to its old UID.
     # Keep the pinned image, verifier parameters and source-fetch configuration.
@@ -119,12 +119,13 @@ if [ -n "$prepare" ]; then
         .spec.template.metadata.labels |= ((. // {}) | clean_labels) |
         .spec.template.spec.initContainers[]?.resources |=
             (.requests.cpu = .limits.cpu | .requests.memory = .limits.memory) |
-        if $prepare == "o2" then
+        if $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |
                  param($env; "BOG84_DENSITY") as $density |
-                 if ($ids | index("bog/8.4/O2/J2")) and ($tool == "" or $tool == "/bog-tools/clickhouse") then
+                 if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
+                    ($tool == "" or $tool == "/bog-tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
                      if $tool == "" then
                          .env |= (map(select(.name != "SLIPWAY_PARAM_BOG84_CLICKHOUSE")) +
@@ -157,6 +158,9 @@ if ! printf '%s\n' "$job_spec" | jq -e --arg prepare "$prepare" "$journey_params
      elif $prepare == "o2" then
         any($ids[]; . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
         all($ids[]; . == "" or . == "bog/8.4/O2/J1" or . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3")
+     elif $prepare == "o4" then
+        any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
+        all($ids[]; . == "" or . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2")
      else true end) and
     any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
         . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3" or
@@ -270,10 +274,11 @@ if BOG84_DENSITY in ids:
     tool("victoria-logs-1.55.0")
     root = bog84_density_bundle(os.environ)
     print(f"O2/J3 density bundle is readable at {root}")
-if BOG84_RAW_SEARCH in ids:
+if ids & {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}:
     bundled("bog-v8.3.0")
     for name in ("victoria-logs-1.55.0", "sqlite3", "zstd", "rg"):
         tool(name)
+if BOG84_RAW_SEARCH in ids:
     fixture = FIXTURES / "loghub-84-default.ndjson"
     if not fixture.is_file() or not os.access(fixture, os.R_OK):
         raise RuntimeError(f"missing or unreadable {BOG84_RAW_SEARCH} fixture: {fixture}")

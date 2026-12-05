@@ -216,6 +216,64 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(cloud.stdout, "")
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
+    def test_bog84_o4_standalone_retry_launches_both_frozen_entry_points(self):
+        ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
+        inputs = {"KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_JOURNEYS": ",".join(ids),
+                  "KSLIP_PARAM_COMMIT": "1" * 40}
+        original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
+                              "limits": {"cpu": "1", "memory": "1Gi"}}
+        verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+                            "env": [{"name": name, "value": value} for name, value in inputs.items()],
+                            "resources": original_resources}
+        init = {"name": "source-fetch", "image": "example.invalid/source-fetch", "resources": original_resources}
+        job = {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "o4-old", "namespace": "kagent", "uid": "old-job",
+                         "ownerReferences": [{"uid": "old-workflow"}]},
+            "spec": {"selector": {"matchLabels": {"controller-uid": "old-job"}},
+                     "template": {"spec": {"restartPolicy": "Never", "containers": [verify_container],
+                                           "initContainers": [init]}}},
+        }
+        source = Path(self.tmp.name) / "failed-o4.json"
+        source.write_text(json.dumps(job))
+        checker = str(ROOT / "infrastructure/check_bog84_o4_job.sh")
+        unpatched = subprocess.run([checker, "--manifest", str(source)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(unpatched.returncode, 2, unpatched.stdout + unpatched.stderr)
+        self.assertIn("cpuRequest=100m cpuLimit=1", unpatched.stderr)
+        command = [checker, "--prepare-o4", str(source)]
+        proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        retry = json.loads(proc.stdout)
+        self.assertEqual(retry["metadata"], {"generateName": "bog84-o4-retry-", "namespace": "kagent", "labels": {}})
+        self.assertNotIn("selector", retry["spec"])
+        pod = retry["spec"]["template"]["spec"]
+        [container] = pod["containers"]
+        self.assertEqual(container["image"], verify_container["image"])
+        self.assertEqual(container["resources"], {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
+        self.assertEqual(pod["initContainers"], [dict(init, resources={
+            "requests": init["resources"]["limits"], "limits": init["resources"]["limits"],
+        })])
+        env = {item["name"]: item["value"] for item in container["env"]}
+        self.assertEqual(env, dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
+                                   SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse"))
+        self.check_bog84_workload_setup((("100000", 4), ("400000", 4)), selected_ids=ids, job_env=env)
+
+        for selected, custom_tool, expected_tool_mount in (
+            (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
+        ):
+            with self.subTest(journey=selected, custom_tool=custom_tool):
+                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_CLICKHOUSE=custom_tool)
+                verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
+                source.write_text(json.dumps(job))
+                proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+                [container] = json.loads(proc.stdout)["spec"]["template"]["spec"]["containers"]
+                self.assertEqual(any(mount["mountPath"] == "/bog-tools" for mount in container["volumeMounts"]),
+                                 expected_tool_mount)
+                env = {item["name"]: item["value"] for item in container["env"]}
+                self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"], custom_tool)
+                self.assertEqual(env.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"),
+                                 "/bog-tools/clickhouse" if expected_tool_mount else None)
+
+    @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
         inputs = {"KSLIP_PARAM_MODE": "journeys",
                   "KSLIP_PARAM_JOURNEYS": f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",

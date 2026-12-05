@@ -1,4 +1,4 @@
-# Base patch for check_bog84_o4_job.sh --prepare-o2, which adds journey-specific mounts.
+# Base patch for --prepare-o2 and --prepare-o4, which add journey-specific mounts.
 spec:
   template:
     spec:
