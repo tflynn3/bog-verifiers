@@ -439,6 +439,8 @@ class JourneysTest(unittest.TestCase):
         })])
         env = {item["name"]: item["value"] for item in container["env"]}
         self.assertEqual(env, dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
+                                   KSLIP_PARAM_BOG84_WORKDIR="/bog-workload",
+                                   SLIPWAY_PARAM_BOG84_WORKDIR="/bog-workload",
                                    KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
                                    KSLIP_PARAM_ARTIFACT_DIR="/bog-workload",
                                    SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload"))
@@ -470,6 +472,7 @@ class JourneysTest(unittest.TestCase):
             inputs, KSLIP_PARAM_REPOSITORY=repository, SLIPWAY_PARAM_REPOSITORY=repository,
             KSLIP_REPOSITORY=repository,
             BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+            KSLIP_PARAM_BOG84_WORKDIR="/bog-workload", SLIPWAY_PARAM_BOG84_WORKDIR="/bog-workload",
             KSLIP_PARAM_ARTIFACT_DIR="/bog-workload", SLIPWAY_PARAM_ARTIFACT_DIR="/bog-workload",
         ))
         retry_file = source.parent / "o4-retry.json"
@@ -498,6 +501,21 @@ class JourneysTest(unittest.TestCase):
         env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
                     for name, value in env.items() if name.startswith("KSLIP_")})
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
+
+        # Dropping either journey during admission can still yield a qualified
+        # Job for the remaining journey. Reject it before inspecting the Pod.
+        for remaining in ids:
+            with self.subTest(admission_selects=remaining):
+                mutated = json.loads(admitted_job.read_text())
+                verify_env = mutated["spec"]["template"]["spec"]["containers"][0]["env"]
+                next(entry for entry in verify_env if entry["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = remaining
+                admitted_job.write_text(json.dumps(mutated))
+                pod_request.unlink(missing_ok=True)
+                blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn("O4 retry Job admission must preserve the selected journeys", blocked.stderr)
+                self.assertFalse(pod_request.exists())
+        admitted_job.write_text(json.dumps(retry))
 
         for field, value in (("volumeMounts", []), ("resources", original_resources)):
             with self.subTest(admission_removes=field):
@@ -549,6 +567,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(any(mount["mountPath"] == "/bog-tools" for mount in container["volumeMounts"]),
                                  expected_tool_mount)
                 env = {item["name"]: item["value"] for item in container["env"]}
+                self.assertEqual(env.get("KSLIP_PARAM_BOG84_WORKDIR"), "/bog-workload" if selected == ids[0] else None)
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
                                  "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], inputs["SLIPWAY_PARAM_BOG84_CLICKHOUSE"])

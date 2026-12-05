@@ -35,7 +35,7 @@
 +				benchmark, localIntake = true, true
 +			}
 +		case "bog/8.4/O4/J1":
-+			benchmark = true
++			benchmark, localIntake = true, true
 +		case "bog/8.4/O2/J2", "bog/8.4/O4/J2":
 +			benchmark, clickhouse = true, true
 +		case "bog/8.4/O2/J3":
@@ -104,7 +104,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,143 @@
 +package workflow
 +
 +import (
@@ -151,6 +151,8 @@
 +			switch tc.name {
 +			case "default local O1/J3":
 +				params["bog84_workdir"] = ""
++				wantWorkdir = "/bog-workload"
++			case "live intake", "both":
 +				wantWorkdir = "/bog-workload"
 +			case "explicit local O1/J3":
 +				params["bog84_workdir"] = "/custom/scratch"

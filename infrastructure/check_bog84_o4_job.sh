@@ -251,10 +251,11 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o1" then
+        if $prepare == "o1" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
-                 if param($env; "BOG84_WORKDIR") == "" then
+                 if ext4_workspace(journeys($env); param($env; "BOG84_HOST")) and
+                    param($env; "BOG84_WORKDIR") == "" then
                      .env |= (map(select(.name != "KSLIP_PARAM_BOG84_WORKDIR" and
                                          .name != "SLIPWAY_PARAM_BOG84_WORKDIR")) +
                               [{name: "KSLIP_PARAM_BOG84_WORKDIR", value: "/bog-workload"},
@@ -295,10 +296,10 @@ elif [ -n "$retry_preflight" ]; then
     [ "$failed" -eq 0 ] || exit 2
     # Inspect the destination API's admitted template without starting a pod.
     job_spec=$(kube -n "$namespace" create --dry-run=server -f "$job" -o json) || exit 2
-    if [ "$retry_preflight" = o2 ]; then
+    if [ "$retry_preflight" = o2 ] || [ "$retry_preflight" = o4 ]; then
         requested_job=$(kubectl patch --local --type=merge -f "$job" -p '{}' -o json) || exit 2
         if ! same_journeys "$requested_job" "$job_spec"; then
-            echo "O2 retry Job admission must preserve the selected journeys" >&2
+            echo "O${retry_preflight#o} retry Job admission must preserve the selected journeys" >&2
             exit 2
         fi
     fi

@@ -41,7 +41,7 @@
 +				benchmark, localIntake = true, true
 +			}
 +		case "bog/8.4/O4/J1":
-+			benchmark = true
++			benchmark, localIntake = true, true
 +		case "bog/8.4/O2/J2", "bog/8.4/O4/J2":
 +			benchmark, clickhouse = true, true
 +		case "bog/8.4/O2/J3":
@@ -184,7 +184,7 @@
 +			if env["TMPDIR"] != mounts[0].MountPath || env["BOG84_O4_WORKLOAD"] != mounts[0].MountPath {
 +				t.Fatalf("incorrect workspace: %+v", env)
 +			}
-+			if strings.Contains(tc.ids, "bog/8.4/O1/J3") &&
++			if (strings.Contains(tc.ids, "bog/8.4/O1/J3") || strings.Contains(tc.ids, "bog/8.4/O4/J1")) &&
 +				env["SLIPWAY_PARAM_BOG84_WORKDIR"] != "/bog-workload" {
 +				t.Fatalf("missing explicit ext4 workspace: %+v", env)
 +			}
