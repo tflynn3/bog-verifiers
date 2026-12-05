@@ -68,6 +68,38 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    @unittest.skipUnless(shutil.which("timeout"), "requires GNU timeout for verify.sh")
+    def test_kslip_o2_job_inputs_reach_journeys_profile(self):
+        base = Path(self.tmp.name)
+        repo = base / "source"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "commit", "-qm", "fixture", "--allow-empty"], check=True,
+        )
+        ids = f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}"
+        commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        shutil.copy2(ROOT / "verify.sh", base)
+        (base / "verify.py").write_text(dedent("""\
+            import os
+            import sys
+            from pathlib import Path
+
+            if sys.argv[1] != "--report":
+                _, checkout, work, sha, profile = sys.argv
+                assert profile == "journeys"
+                assert sha == os.environ["KSLIP_PARAM_COMMIT"]
+                assert os.environ["SLIPWAY_PARAM_JOURNEYS"] == os.environ["KSLIP_PARAM_JOURNEYS"]
+                assert (Path(checkout) / ".git").is_dir()
+                (Path(work) / "passed").write_text("smoke passed")
+            """))
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(("SLIPWAY_", "KSLIP_"))}
+        env.update(KSLIP_PARAM_MODE="journeys", KSLIP_PARAM_REPOSITORY=str(repo),
+                   KSLIP_PARAM_COMMIT=commit, KSLIP_PARAM_JOURNEYS=ids)
+        proc = subprocess.run([str(base / "verify.sh")], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
     def test_bog84_o1_intake_job_patch_preserves_workflow_inputs(self):
         base = Path(self.tmp.name)
@@ -104,6 +136,42 @@ class JourneysTest(unittest.TestCase):
         ])
         self.assertEqual(verify_container["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
+        ])
+
+    @unittest.skipUnless(shutil.which("kubectl"), "requires kubectl for the local Job patch")
+    def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
+        inputs = {"KSLIP_PARAM_MODE": "journeys",
+                  "KSLIP_PARAM_JOURNEYS": f"{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
+                  "KSLIP_PARAM_COMMIT": "1" * 40}
+        container = {"name": "verify", "image": "example.invalid/pinned-verifier",
+                     "env": [{"name": name, "value": value} for name, value in inputs.items()],
+                     "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
+                                   "limits": {"cpu": "1", "memory": "1Gi"}}}
+        manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "archive-o2"},
+                    "spec": {"template": {"spec": {"containers": [container], "restartPolicy": "Never"}}}}
+        patch_path = ROOT / "infrastructure" / "bog-8.4-o2-job.patch.yaml"
+        proc = subprocess.run(
+            ["kubectl", "patch", "--local", "--type=strategic", "-f", "-",
+             "--patch-file", str(patch_path), "-o", "json"],
+            input=json.dumps(manifest), check=True, capture_output=True, text=True, timeout=5,
+        )
+        pod = json.loads(proc.stdout)["spec"]["template"]["spec"]
+        [result] = pod["containers"]
+        self.assertEqual(result["image"], container["image"])
+        self.assertEqual(pod["securityContext"], {"runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532})
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "bog-linux-01"})
+        self.assertEqual(result["resources"],
+                         {key: {"cpu": "4", "memory": "1Gi"} for key in ("requests", "limits")})
+        self.assertEqual(pod["volumes"], [
+            {"name": "bog-84-workload", "persistentVolumeClaim": {"claimName": "bog-84-workload"}},
+        ])
+        self.assertEqual({item["name"]: item["value"] for item in result["env"]}, dict(
+            inputs, BOG84_O4_WORKLOAD="/bog-workload", SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+        ))
+        self.assertCountEqual(result["volumeMounts"], [
+            {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},
+            {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
+            {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq for the Kubernetes Job checker")

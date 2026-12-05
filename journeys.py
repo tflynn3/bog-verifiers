@@ -66,7 +66,11 @@ def bog84_density_bundle(env):
         if not clp.is_dir() or not os.access(clp, os.R_OK | os.X_OK):
             raise ValueError(f"missing or unreadable directory: {clp}")
     except (OSError, RuntimeError, ValueError) as exc:
-        raise ValueError(f"check the density bundle at {root}: {exc}") from exc
+        raise ValueError(
+            f"check the density bundle at {root}: {exc}; mount the provisioned "
+            f"bog-84-workload density directory at {BOG84_DENSITY_MOUNT} "
+            f"or set {BOG84_DENSITY_PARAM} to a mounted bundle"
+        ) from exc
     return root
 
 

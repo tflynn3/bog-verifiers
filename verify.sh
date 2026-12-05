@@ -15,6 +15,9 @@ infra() {
 }
 
 mode=${SLIPWAY_PARAM_MODE:-}
+if [ -z "$mode" ] && [ "${KSLIP_PARAM_MODE:-}" = journeys ]; then
+  mode=journeys
+fi
 profile=pr
 case "$mode" in
   full|compare) profile=full ;;
@@ -73,9 +76,9 @@ if [ -z "$repository$branch$expected" ]; then
     journeys:journeys)
       # bog-conductor's release acceptance journeys (journeys.py): run the journeys listed in
       # SLIPWAY_PARAM_JOURNEYS against an exact commit reachable from main.
-      repository=${SLIPWAY_PARAM_REPOSITORY:-$factory_repository}
-      branch=${SLIPWAY_PARAM_BRANCH:-main}
-      expected=${SLIPWAY_PARAM_COMMIT:-}
+      repository=${SLIPWAY_PARAM_REPOSITORY:-${KSLIP_PARAM_REPOSITORY:-$factory_repository}}
+      branch=${SLIPWAY_PARAM_BRANCH:-${KSLIP_PARAM_BRANCH:-main}}
+      expected=${SLIPWAY_PARAM_COMMIT:-${KSLIP_PARAM_COMMIT:-}}
       if [ "$branch" = main ]; then allow_ancestor=true; fi
       ;;
     pr:post-land)
@@ -88,6 +91,9 @@ if [ -z "$repository$branch$expected" ]; then
       if [ "$branch" = main ]; then allow_ancestor=true; fi
       ;;
   esac
+fi
+if [ "$profile" = journeys ]; then
+  export SLIPWAY_PARAM_JOURNEYS=${SLIPWAY_PARAM_JOURNEYS:-${KSLIP_PARAM_JOURNEYS:-}}
 fi
 for tool in git go grep python3 timeout; do
   command -v "$tool" >/dev/null || infra "missing verifier tool: $tool"

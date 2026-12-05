@@ -134,7 +134,7 @@ in the verifier Job namespace (the supplied manifest uses `kagent`). The
 Job binds `scratch` at `/bog-workload` and passes that directory to the runner as
 `BOG84_O4_WORKLOAD`. For O2/J2 and O4/J2 the Job mounts the tools directory read-only
 and sets `KSLIP_PARAM_BOG84_CLICKHOUSE=/bog-tools/clickhouse` when there is
-no explicit comparator parameter. The verifier adapter forwards the path
+no explicit comparator parameter. The runner forwards the path
 as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
 runner creates a private directory for each journey under the mounted path.
 A configured workspace must be writable. Local O1/J3 checks the filesystem
@@ -166,7 +166,9 @@ when required, without starting a benchmark.
 
 For installations using the Slipway controller, the
 [Slipway controller patch](../infrastructure/slipway-bog-8.4-o4-job.patch)
-adds the claim and four CPUs to local O1/J3 and the O4 benchmark Jobs.
+adds the claim and four CPUs to local O1/J3, O2/J2, O2/J3 and the O4 benchmark Jobs.
+It also mounts the read-only ClickHouse tools for O2/J2 and the read-only density
+bundle for O2/J3 when those paths are supplied by the workload claim.
 
 For a standalone verifier Job manifest that includes the local O1/J3, apply
 the [strategic merge patch](../infrastructure/bog-8.4-o1-j3-job.patch.yaml)
@@ -177,6 +179,12 @@ managed Job and preserves the pinned verifier image and journey list.
 kubectl patch --local --type=strategic -f verifier-job.yaml \
   --patch-file infrastructure/bog-8.4-o1-j3-job.patch.yaml -o yaml
 ```
+
+For a standalone Job that runs O2/J2 or O2/J3, use
+[the O2 strategic merge patch](../infrastructure/bog-8.4-o2-job.patch.yaml)
+in the same command. Provision both `tools` and `density` on the claim
+before creating the Job. The patch mounts both and sets the provisioned
+ClickHouse path.
 
 The patch sets the verifier's UID/GID to 65532. If the Job uses init
 containers, match each container's CPU and memory requests

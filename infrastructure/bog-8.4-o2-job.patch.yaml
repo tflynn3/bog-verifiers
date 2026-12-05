@@ -1,0 +1,40 @@
+# Apply before creation to a standalone Job running frozen O2/J2 or O2/J3.
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: bog-linux-01
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      volumes:
+        - name: bog-84-workload
+          persistentVolumeClaim:
+            claimName: bog-84-workload
+      containers:
+        - name: verify
+          resources:
+            requests:
+              cpu: "4"
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 1Gi
+          env:
+            - name: BOG84_O4_WORKLOAD
+              value: /bog-workload
+            - name: SLIPWAY_PARAM_BOG84_CLICKHOUSE
+              value: /bog-tools/clickhouse
+          volumeMounts:
+            - name: bog-84-workload
+              mountPath: /bog-workload
+              subPath: scratch
+            - name: bog-84-workload
+              mountPath: /bog-tools
+              subPath: tools
+              readOnly: true
+            - name: bog-84-workload
+              mountPath: /fixtures/density
+              subPath: density
+              readOnly: true
