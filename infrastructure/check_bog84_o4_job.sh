@@ -137,8 +137,12 @@ if [ -n "$prepare" ]; then
                     ($tool == "" or $tool == "/bog-tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
                      if $tool == "" then
-                         .env |= (map(select(.name != "SLIPWAY_PARAM_BOG84_CLICKHOUSE")) +
-                             [{name: "SLIPWAY_PARAM_BOG84_CLICKHOUSE", value: "/bog-tools/clickhouse"}])
+                         # The factory kslip entrypoint copies KSLIP_* over SLIPWAY_*.
+                         (if $env.KSLIP_PARAM_MODE == "journeys" then
+                             "KSLIP_PARAM_BOG84_CLICKHOUSE"
+                          else "SLIPWAY_PARAM_BOG84_CLICKHOUSE" end) as $name |
+                         .env |= (map(select(.name != $name)) +
+                             [{name: $name, value: "/bog-tools/clickhouse"}])
                      else . end
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) and ($density == "" or $density == "/fixtures/density") then

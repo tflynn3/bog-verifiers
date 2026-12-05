@@ -219,7 +219,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_standalone_retry_launches_both_frozen_entry_points(self):
         ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
         inputs = {"KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_JOURNEYS": ",".join(ids),
-                  "KSLIP_PARAM_COMMIT": "1" * 40}
+                  "KSLIP_PARAM_COMMIT": "1" * 40, "KSLIP_PARAM_BOG84_CLICKHOUSE": ""}
         original_resources = {"requests": {"cpu": "100m", "memory": "64Mi"},
                               "limits": {"cpu": "1", "memory": "1Gi"}}
         verify_container = {"name": "verify", "image": "example.invalid/pinned-verifier",
@@ -254,8 +254,16 @@ class JourneysTest(unittest.TestCase):
         })])
         env = {item["name"]: item["value"] for item in container["env"]}
         self.assertEqual(env, dict(inputs, BOG84_O4_WORKLOAD="/bog-workload",
-                                   SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse"))
-        self.check_bog84_workload_setup((("100000", 4), ("400000", 4)), selected_ids=ids, job_env=env)
+                                   KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse"))
+        # The image's kslip adapter copies these values over the Slipway aliases.
+        env.update({"SLIPWAY_" + name.removeprefix("KSLIP_"): value
+                    for name, value in env.items() if name.startswith("KSLIP_")})
+        old_limit = int(original_resources["limits"]["cpu"])
+        retry_limit = int(container["resources"]["limits"]["cpu"])
+        self.check_bog84_workload_setup(
+            ((str(old_limit * 100000), retry_limit), (str(retry_limit * 100000), retry_limit)),
+            selected_ids=ids, job_env=env,
+        )
 
         for selected, custom_tool, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
@@ -269,9 +277,9 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(any(mount["mountPath"] == "/bog-tools" for mount in container["volumeMounts"]),
                                  expected_tool_mount)
                 env = {item["name"]: item["value"] for item in container["env"]}
-                self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"], custom_tool)
-                self.assertEqual(env.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"),
-                                 "/bog-tools/clickhouse" if expected_tool_mount else None)
+                self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
+                                 "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
+                self.assertNotIn("SLIPWAY_PARAM_BOG84_CLICKHOUSE", env)
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys(self):
@@ -326,7 +334,7 @@ class JourneysTest(unittest.TestCase):
         ])
         job_env = {item["name"]: item["value"] for item in result["env"]}
         self.assertEqual(job_env, dict(
-            inputs, BOG84_O4_WORKLOAD="/bog-workload", SLIPWAY_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
+            inputs, BOG84_O4_WORKLOAD="/bog-workload", KSLIP_PARAM_BOG84_CLICKHOUSE="/bog-tools/clickhouse",
         ))
         self.assertCountEqual(result["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch"},

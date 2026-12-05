@@ -251,8 +251,10 @@ infrastructure/check_bog84_o4_job.sh --prepare-o4 failed-o4.json > retry-o4.json
 The retry keeps the pinned verifier image, candidate and selected O4 journeys.
 It requests and limits the verifier to four CPUs and matches the init
 container requests to their limits. For O4/J2 it mounts the default ClickHouse
-tool or preserves the explicitly configured path. Submit the retry on the
-qualified cluster and check the new Job with `--standalone --runtime`.
+tool or preserves the explicitly configured path. The retry fills an empty
+`KSLIP_PARAM_BOG84_CLICKHOUSE` in kslip Jobs so the image's parameter adapter
+forwards the mounted path. Submit the retry on the qualified cluster and check
+the new Job with `--standalone --runtime`.
 
 To smoke test the frozen O1/J3, O2/J2 and O4 entry points on the existing Linux runner,
 run this from the verifier checkout. It runs the real affinity and workspace
