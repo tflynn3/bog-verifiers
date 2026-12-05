@@ -18,11 +18,15 @@ if [ "${1:-}" = --runtime ]; then
     runtime=true
     shift
 fi
-if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone" && [ "$1" = --prepare-o1-run ]; then
-    source_namespace=$2
-    workflow_step=$4
-    [ -n "$workflow_step" ] || exit 2
-    set -- --prepare-o1 "$3"
+if [ "$#" -eq 4 ] && ! "$runtime" && ! "$standalone"; then
+    case "$1" in
+        --prepare-o1-run|--prepare-o2-run)
+            source_namespace=$2
+            workflow_step=$4
+            [ -n "$source_namespace" ] && [ -n "$workflow_step" ] || exit 2
+            set -- "${1%-run}" "$3"
+            ;;
+    esac
 fi
 if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
     case "$1" in
@@ -39,7 +43,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 --prepare-o1-run NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 --rollout NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -122,14 +126,14 @@ same_retry_inputs() {
     printf '%s\n' "$1" "$2" | jq -es --arg retry "$retry_preflight" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
             params as $env | {journeys: journeys($env)} +
-            if $retry == "o1" then {
+            (if $retry == "o1" or $retry == "o2" then {
                 image, repository: ($env.KSLIP_REPOSITORY // $env.SLIPWAY_REPOSITORY // param($env; "REPOSITORY")),
                 branch: ($env.KSLIP_CANDIDATE_BRANCH // $env.SLIPWAY_CANDIDATE_BRANCH // param($env; "BRANCH")),
                 commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT"))
-            } elif $retry == "o2" then {
-                image, commit: ($env.KSLIP_CANDIDATE_COMMIT // $env.SLIPWAY_CANDIDATE_COMMIT // param($env; "COMMIT")),
+            } else {} end) +
+            (if $retry == "o2" then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), density: param($env; "BOG84_DENSITY")
-            } else {} end) | length == 2 and .[0] == .[1]
+            } else {} end)) | length == 2 and .[0] == .[1]
     ' >/dev/null
 }
 
@@ -246,7 +250,7 @@ if [ -n "$prepare" ]; then
                 spec: {backoffLimit: 0, activeDeadlineSeconds: $timeout, template: {spec: {
                     restartPolicy: "Never", automountServiceAccountToken: false,
                     securityContext: {seccompProfile: {type: "RuntimeDefault"}},
-                    containers: [{name: "verify", image: $status.image,
+                    containers: [{name: "verify", image: $status.image, imagePullPolicy: "IfNotPresent",
                         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
                         env: ($params | to_entries | map({
                             name: ("KSLIP_PARAM_" + (.key | ascii_upcase)),
@@ -254,7 +258,7 @@ if [ -n "$prepare" ]; then
                         }))}]
                 }}}
             }
-            else error("expected an O1 verifier step with an infrastructure error, pinned image and static repository inputs")
+            else error("expected a Bog 8.4 verifier step with an infrastructure error, pinned image and static repository inputs")
             end
         ') || exit 2
         patched=$(printf '%s\n' "$original" | kubectl patch --local --type=strategic -f - \

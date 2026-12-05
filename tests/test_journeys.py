@@ -648,6 +648,7 @@ class JourneysTest(unittest.TestCase):
         inputs = {"KSLIP_PARAM_MODE": "journeys",
                   "KSLIP_PARAM_JOURNEYS": f"bog/8.4/O2/J1,{journeys.BOG84_RAW_SEARCH},{journeys.BOG84_DENSITY}",
                   "KSLIP_PARAM_REPOSITORY": "http://bog-git.kagent.svc.cluster.local/bog.git",
+                  "KSLIP_PARAM_BRANCH": "main",
                   "KSLIP_PARAM_COMMIT": "1" * 40}
         digest = "sha256:" + "a" * 64
         container = {"name": "verify", "image": f"docker.io/library/bog-verifier@{digest}",
@@ -685,6 +686,7 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
+                "--request-timeout=5s -n kagent get workflowrun -o json -- expired-o2") cat "$WORKFLOW_RUN" ;;
                 *" get nodes "*) printf '%s' '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
@@ -740,17 +742,28 @@ class JourneysTest(unittest.TestCase):
             {"name": "bog-84-workload", "mountPath": "/bog-tools", "subPath": "tools", "readOnly": True},
             {"name": "bog-84-workload", "mountPath": "/fixtures/density", "subPath": "density", "readOnly": True},
         ])
-        # The source cluster has a locally loaded image and no qualified worker.
-        # Export to a cluster that can pull the same image and reach the pinned source.
+        # Recover from the retained WorkflowRun after the source Job is collected.
+        params = {name.removeprefix("KSLIP_PARAM_").lower(): value for name, value in inputs.items()}
+        attempts = [{"outcome": "InfrastructureError"}]
+        workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
+                    "spec": {"steps": [{"name": "o2", "verify": {
+                        "verifier": "bog-blackbox", "params": params, "timeoutSeconds": 1800}}]},
+                    "status": {"steps": [{"name": "o2", "verification": {
+                        "image": container["image"], "attempts": attempts}}]}}
+        workflow_file = source.parent / "workflow.json"
+        workflow_file.write_text(json.dumps(workflow))
         mirror = f"registry.example/bog-verifier@{digest}"
         repository = "https://git.example/bog.git"
         portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks",
-                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror)
-        portable_command = [checker, "--prepare-o2", "kagent", "archive-o2"]
+                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror,
+                            WORKFLOW_RUN=str(workflow_file))
+        portable_command = [checker, "--prepare-o2-run", "kagent", "expired-o2", "o2"]
         portable = subprocess.run(portable_command, env=portable_env, check=True,
                                   capture_output=True, text=True, timeout=5)
         retry = json.loads(portable.stdout)
         self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
+        self.assertEqual(retry["spec"]["activeDeadlineSeconds"], 1800)
+        self.assertFalse(retry["spec"]["template"]["spec"]["automountServiceAccountToken"])
         [portable_verify] = retry["spec"]["template"]["spec"]["containers"]
         self.assertEqual(portable_verify["image"], mirror)
         self.assertEqual(portable_verify["imagePullPolicy"], "IfNotPresent")
@@ -782,6 +795,7 @@ class JourneysTest(unittest.TestCase):
         for regression, diagnostic in (("cpu", "cpuRequest=4 cpuLimit=1"),
                                        ("density", "O2/J3 requires the density bundle"),
                                        ("image", "O2 retry Job admission must preserve"),
+                                       ("branch", "O2 retry Job admission must preserve"),
                                        ("journey selection", "O2 retry Job admission must preserve")):
             with self.subTest(admission_regression=regression):
                 admitted = json.loads(portable.stdout)
@@ -795,6 +809,9 @@ class JourneysTest(unittest.TestCase):
                     ]
                 elif regression == "image":
                     verify_container["image"] = mirror[:-1] + "b"
+                elif regression == "branch":
+                    next(item for item in verify_container["env"]
+                         if item["name"] == "KSLIP_PARAM_BRANCH")["value"] = "other"
                 else:
                     next(item for item in verify_container["env"]
                          if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] = journeys.BOG84_RAW_SEARCH
@@ -831,6 +848,11 @@ class JourneysTest(unittest.TestCase):
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
         self.assertIn("mirror of the original verifier image digest", invalid.stderr)
+        attempts[0]["outcome"] = "Rejected"
+        workflow_file.write_text(json.dumps(workflow))
+        rejected = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+        self.assertIn("expected a Bog 8.4 verifier step with an infrastructure error", rejected.stderr)
 
         # Launch the frozen entry points with the inputs from the Pod template
         # accepted by the preflight, stopping at each workload's setup boundary.

@@ -170,9 +170,19 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o2 benchmarks retry.json
 ```
 
+If the failed Job has been collected, prepare the retry from the retained
+WorkflowRun and its O2 step. Recovery requires an infrastructure-error attempt,
+a digest-pinned verifier image, a static repository, branch and full commit SHA,
+and an explicit verifier timeout.
+
+```sh
+BOG84_RETRY_NAMESPACE=benchmarks \
+  infrastructure/check_bog84_o4_job.sh --prepare-o2-run kagent FAILED_WORKFLOWRUN o2 > retry.json
+```
+
 The preflight checks the worker and claim, then uses Kubernetes server-side
 dry runs for both the Job and its Pod template. It checks that Pod admission
-preserves the selected journeys, pinned image and commit, benchmark input paths,
+preserves the selected journeys, pinned image and source checkout, benchmark input paths,
 four-CPU provisioning, and the required mounts.
 After submitting the retry, use `--standalone --runtime NAMESPACE JOB`
 to check the running verifier's CPU quota and affinity, scratch filesystem,
