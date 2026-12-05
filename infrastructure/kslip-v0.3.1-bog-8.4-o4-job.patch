@@ -1,6 +1,6 @@
 --- a/internal/workflow/verify.go
 +++ b/internal/workflow/verify.go
-@@ -423,7 +423,66 @@
+@@ -423,7 +423,73 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -8,21 +8,23 @@
 +		},
 +	}
 +	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
-+	provisionBog84O4(stepSpec.Verify.Verifier, params, &job.Spec.Template.Spec)
++	provisionBog84Benchmarks(stepSpec.Verify.Verifier, params, &job.Spec.Template.Spec)
 +	return job
 +}
 +
-+func provisionBog84O4(verifier string, params map[string]string, pod *corev1.PodSpec) {
++func provisionBog84Benchmarks(verifier string, params map[string]string, pod *corev1.PodSpec) {
 +	if verifier != "bog-blackbox" || params["mode"] != "journeys" {
 +		return
 +	}
-+	var benchmark, clickhouse bool
++	var benchmark, clickhouse, density bool
 +	for id := range strings.SplitSeq(params["journeys"], ",") {
 +		switch strings.TrimSpace(id) {
 +		case "bog/8.4/O4/J1":
 +			benchmark = true
-+		case "bog/8.4/O4/J2":
++		case "bog/8.4/O2/J2", "bog/8.4/O4/J2":
 +			benchmark, clickhouse = true, true
++		case "bog/8.4/O2/J3":
++			benchmark, density = true, true
 +		}
 +	}
 +	if !benchmark {
@@ -56,6 +58,11 @@
 +	})
 +	// An explicit workspace makes a missing or unwritable mount an infrastructure error.
 +	container.Env = append(container.Env, corev1.EnvVar{Name: "BOG84_O4_WORKLOAD", Value: "/bog-workload"})
++	if density && params["bog84_density"] == "" {
++		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
++			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
++		})
++	}
 +	if clickhouse && params["bog84_clickhouse"] == "" {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
@@ -74,10 +81,12 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,119 @@
 +package workflow
 +
 +import (
++	"slices"
++	"strings"
 +	"testing"
 +
 +	corev1 "k8s.io/api/core/v1"
@@ -87,23 +96,27 @@
 +	v1 "github.com/kslip-dev/kslip/api/v1alpha1"
 +)
 +
-+func TestBog84O4VerifierJob(t *testing.T) {
++func TestBog84VerifierJob(t *testing.T) {
 +	for _, tc := range []struct {
-+		name, verifier, mode, ids, tool string
-+		wantCPU, wantMounts             int64
++		name, verifier, mode, ids, tool, density string
++		wantCPU, wantMounts                      int64
 +	}{
-+		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", 4000, 1},
-+		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", 4000, 2},
-+		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", 4000, 2},
-+		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", 4000, 1},
-+		{"other journey", "bog-blackbox", "journeys", "bog/8.4/O4/J20", "", 1000, 0},
-+		{"PR", "bog-blackbox", "post-land", "bog/8.4/O4/J1", "", 1000, 0},
-+		{"other verifier", "other", "journeys", "bog/8.4/O4/J1", "", 1000, 0},
++		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", 4000, 1},
++		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", "", 4000, 2},
++		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", 4000, 2},
++		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "", "", 4000, 2},
++		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "", 4000, 2},
++		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J2, bog/8.4/O2/J3", "", "", 4000, 3},
++		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", 4000, 1},
++		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", "", 4000, 1},
++		{"other journey", "bog-blackbox", "journeys", "bog/8.4/O4/J20", "", "", 1000, 0},
++		{"PR", "bog-blackbox", "post-land", "bog/8.4/O4/J1", "", "", 1000, 0},
++		{"other verifier", "other", "journeys", "bog/8.4/O4/J1", "", "", 1000, 0},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			state := runState{Reconciler: &Reconciler{}, run: newVerifiedWorkflow("https://example.com/bog")}
 +			step := v1.WorkflowStep{Verify: &v1.WorkflowVerifyStep{Verifier: tc.verifier}}
-+			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool}
++			params := map[string]string{"mode": tc.mode, "journeys": tc.ids, "bog84_clickhouse": tc.tool, "bog84_density": tc.density}
 +			pod := state.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
 +			container := pod.Containers[0]
 +			request := container.Resources.Requests.Cpu().MilliValue()
@@ -128,8 +141,15 @@
 +				t.Fatalf("incorrect scratch mount: %+v", scratch)
 +			}
 +			wantTool := tc.tool
-+			if tc.wantMounts == 2 {
-+				tool := container.VolumeMounts[1]
++			ids := strings.Split(strings.ReplaceAll(tc.ids, " ", ""), ",")
++			if slices.Contains(ids, "bog/8.4/O2/J3") && tc.density == "" {
++				mount := container.VolumeMounts[1]
++				if mount.SubPath != "density" || mount.MountPath != "/fixtures/density" || !mount.ReadOnly {
++					t.Fatalf("incorrect density mount: %+v", mount)
++				}
++			}
++			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && tc.tool == "" {
++				tool := container.VolumeMounts[len(container.VolumeMounts)-1]
 +				if tool.SubPath != "tools" || tool.MountPath != "/bog-tools" || !tool.ReadOnly {
 +					t.Fatalf("incorrect comparator mount: %+v", tool)
 +				}
@@ -145,14 +165,14 @@
 +			if envValues["BOG84_O4_WORKLOAD"] != scratch.MountPath {
 +				t.Fatal("missing explicit benchmark workspace")
 +			}
-+			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool {
++			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool || envValues["KSLIP_PARAM_BOG84_DENSITY"] != tc.density {
 +				t.Fatalf("incorrect comparator parameter: %+v", envValues)
 +			}
 +		})
 +	}
 +}
 +
-+func TestBog84O4VerifierJobWithSourceFetch(t *testing.T) {
++func TestBog84VerifierJobWithSourceFetch(t *testing.T) {
 +	state := runState{Reconciler: &Reconciler{
 +		VerifierPods: VerifierPodOptions{SourceURL: "https://example.com"},
 +	}, run: newVerifiedWorkflow("https://example.com/bog")}

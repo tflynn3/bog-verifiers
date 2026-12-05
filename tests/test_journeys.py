@@ -64,7 +64,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(ids, ["bog/0.1/O1/J1", "bog/O1/J1"])
         self.assertEqual(bad, ["bog/O1/J1"])
 
-    def test_bog84_o4_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
+    def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -77,12 +77,17 @@ class JourneysTest(unittest.TestCase):
 
             limit, affinity_count, script, *args = sys.argv[1:]
             work = Path(args[args.index("--workdir") + 1])
+            journey = args[args.index("--journey") + 1]
             assert work.parent == Path(os.environ["BOG84_O4_WORKLOAD"])
             assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
             sys.path.insert(0, str(Path(script).parent))
             import bench
 
-            def begin_intake(date):
+            def begin_intake(date="default"):
+                if journey == "bog/8.4/O2/J2":
+                    assert date == "default"
+                    assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == "/bog-tools/clickhouse"
+                    raise RuntimeError("O2/J2 reached mixed Loghub search setup")
                 assert date == "dec04"
                 assert list(work.glob("load-*")), "J1 did not create its replay directory"
                 raise RuntimeError("O4/J1 reached mixed Loghub intake setup")
@@ -114,19 +119,22 @@ class JourneysTest(unittest.TestCase):
                         affinity.assert_not_called()
                     raise
             """)
-        outcomes = {"J1": "O4/J1 reached mixed Loghub intake setup",
-                    "J2": "O4/J2 reached raw-search comparator setup"}
+        outcomes = {"O4/J1": "O4/J1 reached mixed Loghub intake setup",
+                    "O4/J2": "O4/J2 reached raw-search comparator setup",
+                    "O2/J2": "O2/J2 reached mixed Loghub search setup"}
         run = subprocess.run
         workload = Path(self.tmp.name) / "workload"
         workload.mkdir()
-        ids = [f"bog/8.4/O4/{suffix}" for suffix in outcomes]
+        ids = [f"bog/8.4/{suffix}" for suffix in outcomes]
         for limit, affinity_count in (("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)):
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
                     return run([*command[:2], "-c", smoke, limit, str(affinity_count), *command[2:]], **kwargs)
 
                 with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": str(workload),
-                                             "SLIPWAY_PARAM_BOG84_WORKDIR": ""}), \
+                                             "SLIPWAY_PARAM_BOG84_WORKDIR": "",
+                                             "SLIPWAY_PARAM_BOG84_CLICKHOUSE": "",
+                                             "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"}), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child):
                     results = journeys.run_journeys(ids, registry, self.binary,
                                                    directory=directory, timeout=5)
@@ -146,6 +154,60 @@ class JourneysTest(unittest.TestCase):
                         self.assertIn(expected, diagnostic)
                         self.assertNotIn("patched kslip controller", diagnostic)
                 self.assertEqual(list(workload.iterdir()), [])
+
+    def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
+        directory = ROOT / "journeys"
+        registry = journeys.load_registry(directory)
+        bundle = Path(self.tmp.name) / "density"
+        bundle.mkdir()
+        meta = bundle / "density.json"
+        meta.write_text(json.dumps({"cold": 0, "hot": 1999743, "clp_version": "smoke"}))
+        prefix = bundle / "prefix-19.zst"
+        prefix.write_bytes(b"smoke")
+        fixture = bundle / "density.ndjson"
+        fixture.write_bytes(b'{"line":"ssh witness"}\n' * (1 + 64 * 32))
+        (bundle / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+            for path in (meta, prefix, fixture)
+        ))
+        smoke = dedent("""
+            from pathlib import Path
+            import runpy
+            import sys
+            from unittest.mock import patch
+
+            script, *args = sys.argv[1:]
+            sys.argv = [script, *args]
+            sys.path.insert(0, str(Path(script).parent))
+            import archive
+            import density_fixture
+
+            def begin_installation(bog, name, **kwargs):
+                assert name == "density"
+                assert "-ocsf=true" in bog.extra_args
+                raise RuntimeError("O2/J3 read the verified bundle and reached archive setup")
+
+            with patch.object(density_fixture, "COLD", 1), \\
+                 patch.object(archive, "installation", side_effect=begin_installation):
+                runpy.run_path(script, run_name="__main__")
+            """)
+        run = subprocess.run
+
+        def start_child(command, **kwargs):
+            return run([*command[:2], "-c", smoke, *command[2:]], **kwargs)
+
+        for density, expected in (
+            (bundle / "missing", "check the density bundle at"),
+            (bundle, "O2/J3 read the verified bundle and reached archive setup"),
+        ):
+            with self.subTest(density=density), \
+                 patch.dict(os.environ, {"KSLIP_PARAM_BOG84_DENSITY": str(density),
+                                         "SLIPWAY_PARAM_BOG84_DENSITY": ""}), \
+                 patch.object(journeys.subprocess, "run", side_effect=start_child):
+                result, = journeys.run_journeys(["bog/8.4/O2/J3"], registry, self.binary,
+                                                directory=directory, timeout=5)
+                self.assertEqual(result["status"], "infra_error", result)
+                self.assertIn(expected, result["diagnostic"])
 
     def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
         directory = ROOT / "journeys"

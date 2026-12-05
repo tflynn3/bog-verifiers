@@ -91,21 +91,21 @@ Select the run with `SLIPWAY_PARAM_BOG84_HOST`. O4/J1 uses bog-linux-01.
 Performance journeys need four CPUs. The image packages the checksum-checked
 mixed Loghub inputs, v8.3.0, VictoriaLogs, SQLite, and DuckDB with httpfs.
 
-For managed O4 runs, apply the
+For managed O2/J2, O2/J3, O4/J1 and O4/J2 runs, apply the
 [kslip controller patch](../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 to kslip tag `v0.3.1` and test the generated Job before building the controller
 image with the kslip Dockerfile.
 
 ```sh
 git apply /path/to/bog-verifiers/infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
-go test ./internal/workflow -run '^TestBog84O4VerifierJob'
+go test ./internal/workflow -run '^TestBog84VerifierJob'
 ```
 
 Roll out that image to the `controller` container in
 `kslip-system/deployment/kslip-controller`. Rebuilding the verifier image
 alone leaves the stock controller's one-CPU limit in place. The patched
 controller sets a four-CPU request and limit on `bog-blackbox` journey Jobs
-selecting O4/J1 or O4/J2 and selects `bog-linux-01`. The cluster that creates
+selecting O2/J2, O2/J3, O4/J1 or O4/J2 and selects `bog-linux-01`. The cluster that creates
 the Jobs must have that worker Ready and schedulable, with four CPUs
 available and the pinned verifier image available for its architecture.
 The controller matches the memory request to the existing limit so the Job
@@ -120,7 +120,7 @@ executable Linux ClickHouse 26.12.1.1370 multicall binary as
 `tools/clickhouse`. Apply the [local volume and claim](../infrastructure/bog-8.4-o4-storage.yaml)
 in the verifier Job namespace (the supplied manifest uses `kagent`). The
 Job binds `scratch` at `/bog-workload` and passes that directory to the runner as
-`BOG84_O4_WORKLOAD`. For O4/J2 the Job mounts the tools directory read-only
+`BOG84_O4_WORKLOAD`. For O2/J2 and O4/J2 the Job mounts the tools directory read-only
 and sets `KSLIP_PARAM_BOG84_CLICKHOUSE=/bog-tools/clickhouse` when there is
 no explicit comparator parameter. The verifier adapter forwards the path
 as `SLIPWAY_PARAM_BOG84_CLICKHOUSE`. The
@@ -150,5 +150,12 @@ archives with the CLP core executable and zstd on PATH.
 python3 -B journeys/8.4/density_fixture.py <archives> <new-bundle-directory> <clp-core-executable>
 ```
 
-Mount the resulting directory read-only at `/fixtures/density` or set
-`SLIPWAY_PARAM_BOG84_DENSITY` to the mount path.
+For managed O2/J3 runs, place the generated bundle at
+`/srv/bog-84-workload/density` on the worker. Include `SHA256SUMS`,
+`density.json`, `density.ndjson`, both zstd prefixes, and the `clp/` output.
+Ensure UID 65532 can traverse the directories and read the bundle, and run
+`sha256sum -c SHA256SUMS` from the bundle directory before creating the Job.
+The patched controller mounts this subdirectory read-only at
+`/fixtures/density`. An explicit `bog84_density` Job parameter selects a
+bundle already mounted at that path inside the verifier. For native runs,
+set `SLIPWAY_PARAM_BOG84_DENSITY` to the generated bundle directory.

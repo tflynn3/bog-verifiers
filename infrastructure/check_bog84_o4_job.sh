@@ -33,7 +33,8 @@ if ! kube -n "$namespace" get job "$job" -o json | jq -e '
     ($verify.env | map({key: .name, value: .value}) | from_entries) as $env |
     (($env.KSLIP_PARAM_JOURNEYS // "") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $ids |
     $env.KSLIP_PARAM_MODE == "journeys" and
-    any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2") and
+    any($ids[]; . == "bog/8.4/O4/J1" or . == "bog/8.4/O4/J2" or
+        . == "bog/8.4/O2/J2" or . == "bog/8.4/O2/J3") and
     $pod.nodeSelector["kubernetes.io/hostname"] == "bog-linux-01" and
     $pod.securityContext.runAsUser == 65532 and
     all($verify.resources.requests.cpu, $verify.resources.limits.cpu; . == "4" or . == "4000m") and
@@ -45,7 +46,11 @@ if ! kube -n "$namespace" get job "$job" -o json | jq -e '
     any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "scratch" and
         .mountPath == "/bog-workload" and .readOnly != true) and
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
-    (if $ids | index("bog/8.4/O4/J2") then
+    (if ($ids | index("bog/8.4/O2/J3")) and ($env.KSLIP_PARAM_BOG84_DENSITY // "") == "" then
+        any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "density" and
+            .mountPath == "/fixtures/density" and .readOnly == true)
+     else true end) and
+    (if ($ids | index("bog/8.4/O4/J2")) or ($ids | index("bog/8.4/O2/J2")) then
         ($env.KSLIP_PARAM_BOG84_CLICKHOUSE // "") != "" and
         (if $env.KSLIP_PARAM_BOG84_CLICKHOUSE == "/bog-tools/clickhouse" then
             any($verify.volumeMounts[]?; .name == "bog-84-workload" and .subPath == "tools" and
@@ -55,9 +60,9 @@ if ! kube -n "$namespace" get job "$job" -o json | jq -e '
 ' >/dev/null; then
     image=$(kube -n kslip-system get deployment kslip-controller \
         -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}') || image=unknown
-    echo "Job $namespace/$job lacks O4 provisioning. Controller image: ${image:-unknown}. Inspect the patched rollout and check a newly created Job." >&2
+    echo "Job $namespace/$job lacks Bog 8.4 benchmark provisioning. Controller image: ${image:-unknown}. Inspect the patched rollout and check a newly created Job." >&2
     failed=1
 fi
 
 [ "$failed" -eq 0 ] || exit 2
-echo "O4 Job resources, worker and claim verified for $namespace/$job"
+echo "Bog 8.4 benchmark Job resources, worker and claim verified for $namespace/$job"

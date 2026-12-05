@@ -36,6 +36,9 @@ BOG83_HOST_PARAM = "SLIPWAY_PARAM_BOG83_HOST"
 BOG83_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG83_WORKDIR"
 BOG83_WORKLOAD_MOUNT = Path("/bog-workload")
 BOG84_O4_JOURNEYS = {"bog/8.4/O4/J1", "bog/8.4/O4/J2"}
+BOG84_RAW_SEARCH = "bog/8.4/O2/J2"
+BOG84_DENSITY = "bog/8.4/O2/J3"
+BOG84_BENCHMARKS = BOG84_O4_JOURNEYS | {BOG84_RAW_SEARCH, BOG84_DENSITY}
 BOG84_WORKDIR_PARAM = "SLIPWAY_PARAM_BOG84_WORKDIR"
 BOG84_O4_WORKLOAD_ENV = "BOG84_O4_WORKLOAD"
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
@@ -105,13 +108,13 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
-    o4_root = None
-    if journey_id in BOG84_O4_JOURNEYS:
-        o4_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get(BOG84_O4_WORKLOAD_ENV)
+    bog84_root = None
+    if journey_id in BOG84_BENCHMARKS:
+        bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get(BOG84_O4_WORKLOAD_ENV)
     extra = {"host": host} if observed else {}
     try:
         workspace = (bog83_ext4_workspace(work) if local_ext4 else
-                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else o4_root))
+                     tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                   f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
@@ -141,8 +144,17 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         env = None
         if local_ext4 or (observed and configured):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
-        if o4_root:
+        if bog84_root:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
+        param = (
+            "BOG84_CLICKHOUSE" if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}
+            else "BOG84_DENSITY" if journey_id == BOG84_DENSITY else None
+        )
+        if param and not os.environ.get("SLIPWAY_PARAM_" + param):
+            value = os.environ.get("KSLIP_PARAM_" + param)
+            if value:
+                env = dict(os.environ if env is None else env)
+                env["SLIPWAY_PARAM_" + param] = value
         if observed and procs:
             env = dict(os.environ if env is None else env, GOMAXPROCS=procs)
         started = time.monotonic()
@@ -197,13 +209,16 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                               f"missing denominators={missing}")
             return result
         diagnostic = f"journey harness exited {proc.returncode}: {message}"
-        if journey_id in BOG84_O4_JOURNEYS and BOG84_O4_CPU_ERROR in message:
+        if journey_id in BOG84_BENCHMARKS and BOG84_O4_CPU_ERROR in message:
             if "affinity exposes" in message:
                 diagnostic += ("; check the worker's CPU Manager assignment and the verifier's cpuset "
                                "for four usable CPUs")
             else:
                 diagnostic += ("; check the new Job's four-CPU request and limit and the rollout of "
                                "the patched kslip controller")
+        if journey_id == BOG84_DENSITY and "FileNotFoundError" in message:
+            root = (env or os.environ).get("SLIPWAY_PARAM_BOG84_DENSITY") or "/fixtures/density"
+            diagnostic += f"; check the density bundle at {root} and sha256sum on PATH"
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
                 "diagnostic": diagnostic, **extra}
 
