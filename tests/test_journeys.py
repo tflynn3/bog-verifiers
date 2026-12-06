@@ -452,7 +452,8 @@ class JourneysTest(unittest.TestCase):
                 "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(worker_scratch),
             }))
             cases.append((sorted(journeys.BOG84_O4_JOURNEYS), {
-                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
+                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload/old-scratch",
+                "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
                 "TMPDIR": str(artifact_dir), "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
                 "EXPECTED_ARTIFACT_ROOT": str(workload),
@@ -2395,11 +2396,13 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_uses_ext4_go_scratch_when_controller_mount_is_missing(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         missing = Path(self.tmp.name).resolve() / "missing-controller-mount"
-        self.check_bog84_workload_setup(
-            (("native", 0),) if native else (("400000", 4),),
-            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), native=native, managed_tmpdir="GOTMPDIR",
-            default_mount=missing, job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(missing)},
-        )
+        for workdir in (missing, missing / "old-scratch"):
+            with self.subTest(workdir=workdir):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),),
+                    selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), native=native, managed_tmpdir="GOTMPDIR",
+                    default_mount=missing, job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(workdir)},
+                )
 
     def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):
         self.check_bog84_workload_setup(
@@ -2450,7 +2453,8 @@ class JourneysTest(unittest.TestCase):
         absent = base / "missing"
         ids = sorted(journeys.BOG84_O4_JOURNEYS)
         registry = journeys.load_registry()
-        env = {"KSLIP_RUN_UID": "unprovisioned-job", "GOTMPDIR": str(base)}
+        env = {"KSLIP_RUN_UID": "unprovisioned-job", "GOTMPDIR": str(base),
+               "KSLIP_PARAM_BOG84_WORKDIR": str(absent / "old-scratch")}
         with patch.dict(os.environ, env, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", absent), \
              patch.object(journeys, "BOG84_WORKER_SCRATCH", absent), \

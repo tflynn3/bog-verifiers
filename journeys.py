@@ -195,19 +195,15 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # The provisioner supplies a full workload tree, but the verifier
         # may see only its scratch subdirectory mounted at the configured root.
         workload_mounts = (*workload_mounts, Path(worker_root))
-    mounts = [Path(configured)] if configured else workload_mounts
-    controller_default = configured and Path(configured) in {
-        BOG84_WORKLOAD_MOUNT, BOG84_WORKLOAD_MOUNT / "scratch",
-    }
-    if controller_default:
-        # A full-claim layout uses /bog-workload/scratch. A scratch-only mount
-        # puts that directory at /bog-workload. Qualify either layout and any
-        # provisioned aliases when the retained default no longer works.
-        mounts = (Path(configured), *workload_mounts)
-    elif configured and any(mount in Path(configured).parents for mount in workload_mounts):
-        # A retained subdirectory may disappear when a full claim is remounted
-        # as scratch-only. Keep the explicit path first, then try claim aliases.
-        mounts = (Path(configured), *workload_mounts)
+    override = Path(configured) if configured else None
+    controller_workdir = override is not None and (
+        override == BOG84_WORKLOAD_MOUNT or BOG84_WORKLOAD_MOUNT in override.parents
+    )
+    mounts = (override,) if override is not None else ()
+    if override is None or controller_workdir or any(mount in override.parents for mount in workload_mounts):
+        # A retained claim path can disappear when the claim is remounted.
+        # Try the known claim layouts before temporary storage.
+        mounts += workload_mounts
     roots = []
     for mount in mounts:
         if mount in workload_mounts and (mount / "scratch").is_dir():
@@ -218,7 +214,7 @@ def bog84_intake_workspace(work=None, *, staging=False):
             # alias. Keep the explicit directory first and qualify its child
             # independently if the root is an unwritable mount or on overlay.
             roots.append(mount / "scratch")
-    if not configured or controller_default:
+    if override is None or controller_workdir:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                      if os.environ.get(name))
