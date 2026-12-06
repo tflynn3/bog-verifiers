@@ -562,18 +562,17 @@ if [ -n "$prepare" ]; then
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |
                  param($env; "BOG84_DENSITY") as $density |
-                 if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
-                    ($tool == "" or $tool == "/bog-tools/clickhouse") then
+                 if ((($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
+                    ($tool == "" or $tool == "/bog-tools/clickhouse")) or
+                    ($prepare == "o2" and ($ids | index("bog/8.4/O2/J2")) and
+                     $tool == "/bog-workload/tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
-                     if $tool == "" then
-                         set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
-                     else . end
+                     set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                  else . end |
-                 if ($ids | index("bog/8.4/O2/J3")) and ($density == "" or $density == "/fixtures/density") then
+                 if ($ids | index("bog/8.4/O2/J3")) and
+                    ($density == "" or $density == "/fixtures/density" or $density == "/bog-workload/density") then
                      mount("/fixtures/density"; "density") |
-                     if $density == "" then
-                         set_param($env; "BOG84_DENSITY"; "/fixtures/density")
-                     else . end
+                     set_param($env; "BOG84_DENSITY"; "/fixtures/density")
                  else . end)
         else . end |
         if $prepare == "o2" then

@@ -325,6 +325,9 @@ four-CPU provisioning, and the required mounts. The standalone retry defaults
 the workspace to `/bog-workload` and writes matching `KSLIP_PARAM_*` and
 `SLIPWAY_PARAM_*` values for the workspace and selected O2 comparators so the
 factory adapter and direct verifier entrypoint resolve the same inputs.
+When a retained run specifies `/bog-workload/tools/clickhouse` or
+`/bog-workload/density` from the full-claim layout, the retry maps those
+inputs to the read-only comparator and density mounts on the same claim.
 After submitting the O2 retry, use `--runtime-o2 NAMESPACE JOB` to check
 the running verifier and its placement on the qualified worker. The checker
 first compares the live Pod's CPU resources, mounts, selected journeys and

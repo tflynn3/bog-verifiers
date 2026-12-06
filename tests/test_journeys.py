@@ -1426,6 +1426,13 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
         self.assertIn("cpuRequest=100m cpuLimit=1", failed.stderr)
         self.assertIn("O2/J3 requires the density bundle at /fixtures/density", failed.stderr)
+        # The retry mounts scratch alone at /bog-workload. Redirect paths
+        # from a prior full-claim layout to the same fixtures' new mounts.
+        full_claim_params = {"BOG84_CLICKHOUSE": "/bog-workload/tools/clickhouse",
+                             "BOG84_DENSITY": "/bog-workload/density"}
+        container["env"].extend({"name": f"KSLIP_PARAM_{name}", "value": value}
+                                for name, value in full_claim_params.items())
+        source.write_text(json.dumps(manifest))
         proc = subprocess.run(
             [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
         )
@@ -1523,6 +1530,7 @@ class JourneysTest(unittest.TestCase):
         params = {name.removeprefix("KSLIP_PARAM_"): value for name, value in inputs.items()}
         params["repository"] = params.pop("REPOSITORY")
         params["bog84_workdir"] = "/bog-workload/previous-worker"
+        params.update(full_claim_params)
         attempts = [{"outcome": "InfrastructureError"}]
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o2", "verify": {
