@@ -126,3 +126,11 @@ selector. Its Kind cluster ran stock kslip v0.3.1 and had neither the
 retry from its retained WorkflowRun produced a four-CPU request and limit,
 the ext4 scratch and comparator mounts, and the original pinned image and
 Bog commit. The manifest needs a qualified destination before submission.
+
+The later retained run `bog-journeys-check-o4-9d42d2b0-ddde4c-3365` had the
+same one-CPU limit and no workload volume. Its source context has only the
+Kind control-plane node and lacks the workload claim. The retained run
+exports successfully with `--prepare-o4-run`, preserving the verifier
+digest and Bog commit. A retry requires a benchmark cluster with the worker
+and claim. The verifier entrypoint uses the provisioned ext4 mount for
+checkout and build scratch when the Job exposes `BOG84_O4_WORKLOAD`.

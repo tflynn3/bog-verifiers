@@ -105,7 +105,16 @@ fi
 for tool in git go grep python3 timeout; do
   command -v "$tool" >/dev/null || infra "missing verifier tool: $tool"
 done
-work=$(mktemp -d /tmp/bog-verify-XXXXXX) || infra 'cannot create verifier workspace'
+work=
+if [ "$profile" = journeys ] && [ -n "${BOG84_O4_WORKLOAD:-}" ]; then
+  # Keep the checkout and build outputs on the provisioned workload volume.
+  # If it is unavailable, the normal workspace lets the runner report the
+  # affected journey IDs and diagnose the missing ext4 prerequisite.
+  if [ "$(findmnt -n -o FSTYPE --target "$BOG84_O4_WORKLOAD" 2>/dev/null)" = ext4 ]; then
+    work=$(mktemp -d "$BOG84_O4_WORKLOAD/bog-verify-XXXXXX") || work=
+  fi
+fi
+[ -n "$work" ] || work=$(mktemp -d /tmp/bog-verify-XXXXXX) || infra 'cannot create verifier workspace'
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' HUP INT TERM
 checkout="$work/source"

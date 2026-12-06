@@ -205,13 +205,21 @@ class JourneysTest(unittest.TestCase):
                 assert sha == (os.environ.get("KSLIP_CANDIDATE_COMMIT") or os.environ["KSLIP_PARAM_COMMIT"])
                 assert os.environ["SLIPWAY_PARAM_JOURNEYS"] == os.environ["KSLIP_PARAM_JOURNEYS"]
                 assert (Path(checkout) / ".git").is_dir()
+                if expected_root := os.environ.get("EXPECTED_VERIFIER_ROOT"):
+                    assert Path(work).parent == Path(expected_root), work
                 (Path(work) / "passed").write_text("smoke passed")
             """))
         env = {name: value for name, value in os.environ.items()
                if not name.startswith(("SLIPWAY_", "KSLIP_"))}
         env.update(KSLIP_PARAM_MODE="journeys", KSLIP_PARAM_REPOSITORY=str(repo),
                    KSLIP_PARAM_COMMIT=commit)
-        artifact_dir = base / "workload"
+        workload = base / "workload"
+        workload.mkdir()
+        findmnt = base / "findmnt"
+        findmnt.write_text('#!/bin/sh\n[ "$5" = "$BOG84_O4_WORKLOAD" ] && printf "%s\\n" "$TEST_FILESYSTEM"\n')
+        findmnt.chmod(0o755)
+        env["PATH"] = f"{base}{os.pathsep}{env['PATH']}"
+        artifact_dir = base / "reports"
         artifact_dir.mkdir()
         for ids, extra in (
             ([journeys.BOG84_INTAKE], {}),
@@ -220,7 +228,14 @@ class JourneysTest(unittest.TestCase):
              {"KSLIP_REPOSITORY": str(repo), "KSLIP_CANDIDATE_BRANCH": "main",
               "KSLIP_CANDIDATE_COMMIT": commit, "KSLIP_PARAM_REPOSITORY": str(base / "absent"),
               "KSLIP_PARAM_BRANCH": "wrong", "KSLIP_PARAM_COMMIT": "0" * 40}),
-            (sorted(journeys.BOG84_O4_JOURNEYS), {"KSLIP_PARAM_ARTIFACT_DIR": str(artifact_dir)}),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "BOG84_O4_WORKLOAD": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload), "KSLIP_PARAM_ARTIFACT_DIR": str(artifact_dir),
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "BOG84_O4_WORKLOAD": str(workload), "TEST_FILESYSTEM": "overlay",
+                "EXPECTED_VERIFIER_ROOT": "/tmp",
+            }),
         ):
             with self.subTest(ids=ids):
                 selected = ",".join(ids)
@@ -228,6 +243,7 @@ class JourneysTest(unittest.TestCase):
                                       env=dict(env, KSLIP_PARAM_JOURNEYS=selected, **extra),
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(list(workload.iterdir()), [])
                 if "KSLIP_PARAM_ARTIFACT_DIR" in extra:
                     [report] = artifact_dir.glob("bog-verify-*/result.json")
                     self.assertEqual(report.read_text(), selected)
@@ -1989,6 +2005,28 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup(
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
         )
+
+    def test_bog84_o4_missing_mount_and_overlay_report_both_infrastructure_errors(self):
+        base = Path(self.tmp.name)
+        absent = base / "missing"
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        registry = journeys.load_registry()
+        with patch.dict(os.environ, {"KSLIP_RUN_UID": "unprovisioned-job"}, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", absent), \
+             patch.object(journeys, "BOG84_WORKER_SCRATCH", absent), \
+             patch.object(journeys, "BOG84_DEFAULT_TMP", base), \
+             patch.object(journeys, "BOG84_VAR_TMP", base), \
+             patch.object(journeys.subprocess, "check_output", return_value="overlay"), \
+             patch.object(journeys.subprocess, "run") as launch:
+            results = journeys.run_journeys(ids, registry, self.binary, work=base)
+        launch.assert_not_called()
+        self.assertEqual([result["name"] for result in results], ids)
+        self.assertEqual([result["status"] for result in results], ["infra_error", "infra_error"])
+        code, diagnostic = journeys.summarize(results)
+        self.assertEqual(code, 2)
+        for journey_id in ids:
+            self.assertIn(f"{journey_id}: harness error: cannot create journey workspace", diagnostic)
+        self.assertIn("requires writable ext4 workspace", diagnostic)
 
     def test_bog84_o4_uses_standard_workload_mount_without_aliases(self):
         self.check_bog84_workload_setup(
