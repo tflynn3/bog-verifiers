@@ -64,7 +64,11 @@ case "$1" in
         (check_clickhouse "$root/tools/clickhouse") || failed=2
     fi
     if [ "$1" != --check-o2-j2 ] && [ "$1" != --check-o4 ]; then
-        sh "$infra/provision_bog84_density.sh" --check "$root" || failed=2
+        # Remote preflight supplies this function before the script on stdin.
+        if ! command -v bog84_check_density >/dev/null 2>&1; then
+            . "$infra/bog84_density_check.sh"
+        fi
+        bog84_check_density "$root/density" || failed=2
     fi
     [ "$failed" -eq 0 ] || exit "$failed"
     printf 'Verified worker inputs for %s as UID 65532 under %s\n' "$1" "$root"

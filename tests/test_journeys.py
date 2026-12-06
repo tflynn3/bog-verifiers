@@ -1004,6 +1004,11 @@ class JourneysTest(unittest.TestCase):
                     cat "$ADMITTED_POD"
                     ;;
                 *" -n benchmarks create --dry-run=server "*) cat "$ADMITTED_JOB" ;;
+                "--request-timeout=10s -n benchmarks create -f "*)
+                    [ "$KUBECONFIG" = destination-config ] || exit 92
+                    cp "$6" "$SUBMITTED_JOB"
+                    echo job.batch/recovered-o2
+                    ;;
                 *" -n benchmarks get job admitted-o2 "*) cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks get pods "*) cat "$RUNNING_PODS" ;;
                 *" -n benchmarks exec running-o2 -c verify -- "*) echo "reached runtime probe" ;;
@@ -1206,6 +1211,42 @@ class JourneysTest(unittest.TestCase):
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
         self.assertIn("mirror of the original verifier image digest", invalid.stderr)
+        # Submit through the retry entrypoint only after Pod admission and the
+        # destination worker check have both succeeded.
+        submit = [checker, "--retry-o2-run", "kagent", "expired-o2", "o2", "benchmarks"]
+        submitted_file = source.parent / "submitted.json"
+        worker_input = source.parent / "worker-probe.sh"
+        ssh = source.parent / "ssh"
+        ssh.write_text(dedent("""\
+            #!/bin/sh
+            for arg do last=$arg; done
+            case "$last" in *"'--check-o2'") ;; *) exit 91 ;; esac
+            cat > "$WORKER_INPUT"
+            if [ "$DENSITY_READY" != yes ]; then
+                echo "O2/J3 density bundle missing on worker" >&2
+                exit 2
+            fi
+            """))
+        ssh.chmod(0o755)
+        submit_env = dict(destination_env, SUBMITTED_JOB=str(submitted_file), WORKER_INPUT=str(worker_input),
+                          BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
+                          BOG84_RETRY_WORKER_SSH="ops@bench-worker", DENSITY_READY="yes")
+        blocked = subprocess.run(submit, env=submit_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("O2 retry Pod admission", blocked.stderr)
+        self.assertFalse(worker_input.exists())
+        self.assertFalse(submitted_file.exists())
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
+        missing = subprocess.run(submit, env=dict(submit_env, DENSITY_READY="no"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("O2/J3 density bundle missing on worker", missing.stderr)
+        self.assertFalse(submitted_file.exists())
+        self.assertIn("bog84_check_density()", worker_input.read_text())
+        submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/recovered-o2\n")
+        self.assertEqual(json.loads(submitted_file.read_text()), json.loads(portable.stdout))
+
         attempts[0]["outcome"] = "Rejected"
         workflow_file.write_text(json.dumps(workflow))
         rejected = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
@@ -1955,8 +1996,7 @@ class JourneysTest(unittest.TestCase):
             infra = base / "infrastructure"
             infra.mkdir()
             publisher = shutil.copy2(ROOT / "infrastructure/provision_bog84_density.sh", infra)
-            shutil.copy2(ROOT / "journeys.py", base)
-            shutil.copy2(ROOT / "infrastructure/bog83_j1.py", infra)
+            shutil.copy2(ROOT / "infrastructure/bog84_density_check.sh", infra)
             (infra / "prepare_bog84_density.py").write_text("import sys\nprint(sys.argv[1])\n")
             builder = base / "journeys/8.4/density_fixture.py"
             builder.parent.mkdir()
@@ -2082,10 +2122,7 @@ class JourneysTest(unittest.TestCase):
         (base / "scratch").mkdir()
         provisioner = base / "provision_bog84_o4.sh"
         shutil.copy2(infra / provisioner.name, provisioner)
-        shutil.copy2(infra / "provision_bog84_density.sh", base)
-        shutil.copy2(ROOT / "journeys.py", base)
-        (base / "infrastructure").mkdir()
-        shutil.copy2(infra / "bog83_j1.py", base / "infrastructure")
+        shutil.copy2(infra / "bog84_density_check.sh", base)
         base.chmod(0o755)
         commands = {
             "id": "echo 0",
@@ -2138,7 +2175,12 @@ class JourneysTest(unittest.TestCase):
             (density / name).write_bytes(wire)
         (density / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(wire).hexdigest()}  {name}\n" for name in files))
-        ready = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
+        # The SSH path streams both scripts into an empty working directory.
+        streamed = (infra / "bog84_density_check.sh").read_text() + provisioner.read_text()
+        remote_cwd = base / "remote"
+        remote_cwd.mkdir()
+        ready = subprocess.run(["sh", "-s", "--", "--check-o2"], input=streamed, cwd=remote_cwd,
+                               env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
         self.assertIn("density.ndjson: OK", ready.stdout)
         self.assertEqual(list((base / "scratch").iterdir()), [])

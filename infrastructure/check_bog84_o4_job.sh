@@ -2,20 +2,22 @@
 # Provision or check Bog 8.4 verifier Jobs and prepare qualified retries.
 set -eu
 
-if [ "${1:-}" = --retry-o4-run ]; then
+if [ "${1:-}" = --retry-o2-run ] || [ "${1:-}" = --retry-o4-run ]; then
+    objective=${1#--retry-}
+    objective=${objective%-run}
     if [ "$#" -ne 5 ]; then
-        echo "usage: $0 --retry-o4-run SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
+        echo "usage: $0 $1 SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
         exit 2
     fi
     manifest_file=$(mktemp) || exit 2
     trap 'rm -f -- "$manifest_file"' EXIT
     trap 'exit 2' HUP INT TERM
     # Read the failed run using the source context before switching clusters.
-    BOG84_RETRY_NAMESPACE=$5 "$0" --prepare-o4-run "$2" "$3" "$4" > "$manifest_file" || exit 2
+    BOG84_RETRY_NAMESPACE=$5 "$0" "--prepare-$objective-run" "$2" "$3" "$4" > "$manifest_file" || exit 2
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
-    "$0" --preflight-o4 "$5" "$manifest_file" >&2 || exit 2
+    "$0" "--preflight-$objective" "$5" "$manifest_file" >&2 || exit 2
     kubectl --request-timeout=10s -n "$5" create -f "$manifest_file" -o name || exit 2
     exit 0
 fi
@@ -696,25 +698,38 @@ if [ -n "$retry_preflight" ]; then
         echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys and pinned benchmark inputs, UID/GID 65532 and four-CPU benchmark provisioning" >&2
         exit 2
     fi
-    if [ "$retry_preflight" = o4 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+    if { [ "$retry_preflight" = o2 ] || [ "$retry_preflight" = o4 ]; } &&
+       [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
         # A Bound claim and admitted mounts do not prove that the host path
         # exists on ext4 or is writable by the verifier's numeric identity.
-        check=--check-scratch
-        if printf '%s\n' "$effective_job" | jq -e "$journey_params"'
+        check=$(printf '%s\n' "$effective_job" | jq -er --arg retry "$retry_preflight" "$journey_params"'
             .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
-            (journeys($env) | index("bog/8.4/O4/J2")) != null and
-            param($env; "BOG84_CLICKHOUSE") == "/bog-tools/clickhouse"
-        ' >/dev/null; then
-            check=--check-o4
-        fi
+            journeys($env) as $ids |
+            (param($env; "BOG84_CLICKHOUSE") == "/bog-tools/clickhouse") as $bundled_tool |
+            if $retry == "o4" then
+                if ($ids | index("bog/8.4/O4/J2")) != null and $bundled_tool then "--check-o4"
+                else "--check-scratch" end
+            else
+                (($ids | index("bog/8.4/O2/J2")) != null and $bundled_tool) as $tool |
+                (param($env; "BOG84_DENSITY")) as $density |
+                (($ids | index("bog/8.4/O2/J3")) != null and
+                    ($density == "" or $density == "/fixtures/density")) as $bundle |
+                if $tool and $bundle then "--check-o2"
+                elif $tool then "--check-o2-j2"
+                elif $bundle then "--check-o2-j3"
+                else "--check-scratch" end
+            end
+        ') || exit 2
         infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
         probe=$(jq -nr --arg worker "$worker" --arg root "$workload_root" --arg check "$check" '
             ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $worker, "BOG84_O2_NODE=" + $worker,
-             "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "12s", "sh", "-s", "--", $check]
+             "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
             | @sh') || exit 2
-        if ! ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
-            -- "$BOG84_RETRY_WORKER_SSH" "$probe" < "$infra/provision_bog84_o4.sh"; then
-            echo "O4 retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
+        probe_script=$(cat "$infra/bog84_density_check.sh" "$infra/provision_bog84_o4.sh") || exit 2
+        if ! printf '%s\n' "$probe_script" |
+            ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+                -- "$BOG84_RETRY_WORKER_SSH" "$probe"; then
+            echo "O${retry_preflight#o} retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
             exit 2
         fi
     fi
