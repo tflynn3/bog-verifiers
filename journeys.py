@@ -260,8 +260,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
             # independently if the root is an unwritable mount or on overlay.
             roots.append(mount / "scratch")
     worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
-    if use_claim_fallback:
-        roots.extend(bog84_mounted_workload(os.environ, "scratch"))
+    # A claim bind can still identify the qualified scratch when a retained
+    # workdir points outside every currently configured workload root.
+    roots.extend(bog84_mounted_workload(os.environ, "scratch"))
     if override is None or controller_workdir:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")

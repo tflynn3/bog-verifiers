@@ -114,8 +114,8 @@ class JourneysTest(unittest.TestCase):
         root = Path(self.tmp.name).resolve()
         mountinfo = root / "mountinfo"
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
-        for full_claim in (False, True):
-            with self.subTest(full_claim=full_claim):
+        for full_claim, stale_override in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(full_claim=full_claim, stale_override=stale_override):
                 source = journeys.BOG84_WORKER_SCRATCH
                 if full_claim:
                     source = source.parent
@@ -126,6 +126,7 @@ class JourneysTest(unittest.TestCase):
                         (("native", 0),) if native else (("400000", 4),), native=native,
                         selected_ids=[journeys.BOG84_INTAKE], worker_layout=full_claim, worker_root_env=None,
                         job_env={"BOG84_O4_WORKLOAD": "", "BOG84_WORKLOAD_ROOT": "", "TMPDIR": "",
+                                 "KSLIP_PARAM_BOG84_WORKDIR": str(root / "retired") if stale_override else "",
                                  "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": ""},
                     )
 
