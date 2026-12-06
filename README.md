@@ -102,7 +102,11 @@ host provisioner and when rendering storage or checking the Job. The claim
 still exposes its `scratch` subdirectory at `/bog-workload` in the pod.
 If the default mount is absent and the Job still passes
 `BOG84_WORKDIR=/bog-workload`, the runner can use a qualified alternate
-claim mount named by `BOG84_O4_WORKLOAD`.
+claim mount named by `BOG84_O4_WORKLOAD` or a verifier-visible
+`BOG84_WORKLOAD_ROOT` (also accepted as a Slipway parameter). The configured
+workload root can expose the full claim with a `scratch` child or mount
+scratch directly. If `BOG84_WORKDIR` names the configured workload root, the
+runner checks its `scratch` child first.
 With no explicit override, the runner also checks the worker's provisioned
 `/srv/bog-84-workload/scratch` directory and the standard Linux temporary
 directories. Each fallback must support creating private scratch on ext4.

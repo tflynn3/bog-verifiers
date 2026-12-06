@@ -182,6 +182,11 @@ def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     workload_mounts = bog84_workload_roots(os.environ)
+    worker_root = bog84_worker_root(os.environ)
+    if worker_root:
+        # The provisioner supplies a full workload tree, but the verifier
+        # may see only its scratch subdirectory mounted at the configured root.
+        workload_mounts = (*workload_mounts, Path(worker_root))
     mounts = [Path(configured)] if configured else workload_mounts
     controller_default = configured and Path(configured) == BOG84_WORKLOAD_MOUNT
     if controller_default:
@@ -193,8 +198,6 @@ def bog84_intake_workspace(work=None, *, staging=False):
         if mount in workload_mounts and (mount / "scratch").is_dir():
             roots.append(mount / "scratch")
         roots.append(mount)
-    if controller_default and bog84_worker_root(os.environ):
-        roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
     if not configured or controller_default:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")

@@ -110,6 +110,20 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
         )
 
+    def test_bog84_local_intake_enters_frozen_journey_with_configured_workload_root(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        workload = Path(self.tmp.name).resolve() / "workload"
+        unmounted = workload / "absent"
+        for full_claim in (False, True):
+            with self.subTest(full_claim=full_claim):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),), native=native,
+                    selected_ids=[journeys.BOG84_INTAKE], worker_layout=full_claim,
+                    worker_root_env="KSLIP_PARAM_BOG84_WORKLOAD_ROOT", default_mount=unmounted,
+                    job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(workload),
+                             "KSLIP_PARAM_BOG84_WORKDIR": str(workload if full_claim else unmounted)},
+                )
+
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
             (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],
@@ -320,6 +334,12 @@ class JourneysTest(unittest.TestCase):
             }),
             ([journeys.BOG84_INTAKE], {
                 "BOG84_WORKLOAD_ROOT": str(worker_root), "TMPDIR": str(workload),
+                "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(worker_scratch), "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(worker_root),
+                "KSLIP_PARAM_BOG84_WORKDIR": str(worker_root),
                 "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(worker_scratch), "EXPECTED_VERIFIER_TMP": "1",
             }),
