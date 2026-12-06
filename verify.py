@@ -14,6 +14,7 @@ import os
 import random
 import re
 import select
+import shutil
 import signal
 import socket
 import statistics
@@ -189,6 +190,8 @@ class Bog:
                               else contextlib.closing(
                                   http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)))
         with request_connection as conn:
+            if timings is not None:
+                timings["timeout_phase"] = "sending_request"
             if body is None:
                 conn.request(method, target)
             else:
@@ -201,8 +204,11 @@ class Bog:
                 except (BrokenPipeError, ConnectionResetError):
                     # A server can reject Content-Length before reading the body.
                     pass
+            if timings is not None:
+                timings["timeout_phase"] = "waiting_for_headers"
             with conn.getresponse() as response:
                 if timings is not None:
+                    timings["timeout_phase"] = "reading_body"
                     timings["headers_elapsed_ms"] = milliseconds(time.monotonic() - timings["started"])
                 cap = 16 * 1024 * 1024
                 if timings is None:
@@ -444,7 +450,8 @@ def expect_query(bog, rows, start, end, *, contains="", limit=DEFAULT_QUERY_LIMI
                 expected[:DEFAULT_QUERY_LIMIT if limit is None else limit], label)
 
 
-def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_framing=False, replay_request=None):
+def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_framing=False, replay_request=None,
+                page_number=1):
     paging = {"page": "1"} if cursor is None else {"cursor": cursor}
     if limit is not None:
         paging["limit"] = limit
@@ -452,7 +459,7 @@ def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_fr
     diagnostics = {}
     if replay_request is not None:
         diagnostics["replay_request"] = {**replay_request, "page_offset": position, "limit": limit,
-                                         "paged": True}
+                                         "paged": True, "page_number": page_number}
     try:
         if exact_framing:
             body, next_cursor = bog.query_ndjson({**args, **paging}, exact_framing=True, **diagnostics)
@@ -468,10 +475,11 @@ def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_fr
     return next_cursor
 
 
-def expect_walk(bog, args, expected, limits, label, *, position=0, cursor=None, exact_framing=False, replay_request=None):
-    for limit in itertools.cycle(limits):
+def expect_walk(bog, args, expected, limits, label, *, position=0, cursor=None, exact_framing=False,
+                replay_request=None, page_number=1):
+    for page_number, limit in enumerate(itertools.cycle(limits), start=page_number):
         cursor = expect_page(bog, args, expected, position, limit, cursor, label,
-                             exact_framing=exact_framing, replay_request=replay_request)
+                             exact_framing=exact_framing, replay_request=replay_request, page_number=page_number)
         if cursor is None:
             return
         position += DEFAULT_QUERY_LIMIT if limit is None else limit
@@ -2580,7 +2588,7 @@ def log_replay_request_exchange(bog, target, replay_request):
             quotas[str(path)] = path.read_text().strip()
         except OSError:
             continue
-    timings = {"started": time.monotonic(), "headers_elapsed_ms": None,
+    timings = {"started": time.monotonic(), "timeout_phase": None, "headers_elapsed_ms": None,
                "body_elapsed_ms": None, "body_received": False}
     try:
         return bog.checked_exchange("GET", target, timings=timings)
@@ -2589,8 +2597,10 @@ def log_replay_request_exchange(bog, target, replay_request):
             raise
         elapsed_ms = milliseconds(time.monotonic() - timings.pop("started"))
         child_exit = bog.process.poll()
-        tail = log_tail(bog.log_path, 4096)
         after, queue_after = replay_runner_snapshot(groups)
+        # Capture both streams before run_bog can kill the child and alter its log.
+        snapshot = bog.log_path.with_suffix(".timeout.log")
+        shutil.copyfile(bog.log_path, snapshot)
         queue_ns = queue_after - queue_before if queue_before is not None and queue_after is not None else None
         # Counters alone do not establish causation. Require a full watchdog
         # interval spent runnable in the verifier's own scheduler queue.
@@ -2599,7 +2609,8 @@ def log_replay_request_exchange(bog, target, replay_request):
         record = {
             **replay_request, **timings, "target": target, "elapsed_ms": elapsed_ms,
             "headers_received": timings["headers_elapsed_ms"] is not None,
-            "child_exit_code": child_exit, "child_stdout_stderr_tail": tail,
+            "child_exit_code": child_exit, "child_stdout_stderr_log": snapshot.name,
+            "child_stdout_stderr_tail": log_tail(snapshot, 4096),
             "cpu_quota": quotas, "cgroup_before": before, "cgroup_after": after,
             "verifier_run_queue_ns": queue_ns, "runner_starved": starved,
             "classification": classification, "error": str(exc),
@@ -2610,16 +2621,17 @@ def log_replay_request_exchange(bog, target, replay_request):
         print("BOG_LOG_REPLAY_TIMEOUT " + line, flush=True)
         location = (f"{replay_request['phase']} {replay_request['query']}, "
                     f"{replay_request['append_order']} seed {replay_request['seed']}, "
-                    f"row offset {replay_request['page_offset']}, limit {replay_request['limit']}")
+                    f"page {replay_request['page_number']}, row offset {replay_request['page_offset']}, "
+                    f"limit {replay_request['limit']}, {timings['timeout_phase']} after {elapsed_ms}ms")
         if starved:
             raise InfrastructureError(f"log replay {location}: verifier waited {queue_ns / SECOND:.3f}s for CPU") from exc
-        raise LogReplayTimeout(f"log replay {location}: timeout inconclusive pending replay evidence",
-                               replay_request) from exc
+        raise LogReplayTimeout(f"log replay timed out: {location}", replay_request) from exc
 
 
 def expect_log_unpaged(bog, args, expected, label, request):
     limit = MAX_QUERY_LIMIT
-    unpaged = {**request, "page_offset": 0, "limit": limit, "paged": False} if request is not None else None
+    unpaged = ({**request, "page_offset": 0, "limit": limit, "paged": False, "page_number": None}
+               if request is not None else None)
     actual, cursor = bog.query_page({**args, "limit": limit}, replay_request=unpaged)
     check(cursor is None, f"{label}: unpaged response included {NEXT_CURSOR}")
     expect_rows(actual, expected[:limit], f"{label} unpaged")
@@ -2684,14 +2696,14 @@ def measure_log_replay(binary, directory, replay, *, identity=None):
         for args, expected, position, cursor, label, request in pending:
             during = {**request, "phase": "during backfill"} if request is not None else None
             next_cursor = expect_page(bog, args, expected, position, 1, cursor, f"{label}, during backfill",
-                                      replay_request=during)
+                                      replay_request=during, page_number=2)
             check(next_cursor is not None, f"{label}: expected another page after early and tied backfill")
             resumed.append((args, expected, position + 1, next_cursor, label, request))
         bog.ingest_body(replay.backfill_batches[1], len(replay.backfill) - 3)
         for args, expected, position, cursor, label, request in resumed:
             sealing = {**request, "phase": "resumed after sealing"} if request is not None else None
             expect_walk(bog, args, expected, (997, None, 1000), f"{label}, resumed after sealing",
-                        position=position, cursor=cursor, replay_request=sealing)
+                        position=position, cursor=cursor, replay_request=sealing, page_number=3)
         live_queries = measure_log_queries(bog, timing)
         verify_log_queries(bog, final, "fresh after backfill", identity=identity)
         live_rss = peak_rss_kib(bog.process)
@@ -2785,7 +2797,7 @@ def log_replay_suite(binary, directory, *, candidate_sha, binary_sha256):
                 print(f"INCONCLUSIVE log replay confirmation: {diagnostic(retry)}", flush=True)
                 raise exc
             if problem is not None:
-                raise Rejected(f"legacy log replay query rejected on confirmation: {problem}") from exc
+                raise Rejected(f"{exc}. Legacy log replay query rejected on confirmation: {problem}") from exc
             print("INCONCLUSIVE log replay confirmation: first all-rows page passed on a fresh store", flush=True)
             raise
     return measurements
