@@ -1555,6 +1555,21 @@ class JourneysTest(unittest.TestCase):
             exit "$PROBE_STATUS"
             """))
         ssh.chmod(0o755)
+        for ready, expected in (("0", 0), ("2", 2)):
+            with self.subTest(managed_o2_preflight=ready):
+                calls.write_text("")
+                preflight_env = dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test",
+                                     KUBE_CLAIM="Bound", PROBE_STATUS=ready)
+                preflight = subprocess.run([command[0], "--preflight-o2-managed", "kagent"],
+                                           env=preflight_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(preflight.returncode, expected, preflight.stdout + preflight.stderr)
+                trace = calls.read_text()
+                self.assertIn("'--check-o2'", trace)
+                self.assertIn("get deployment", trace)
+                self.assertNotIn("patch deployment", trace)
+                if expected:
+                    self.assertIn("O2 preflight could not verify worker inputs", preflight.stderr)
+
         for destination, claim, probe_status, expected in (
             ("", "Bound", 0, 2),
             ("bench@example.test", "Pending", 0, 2),
