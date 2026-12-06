@@ -110,6 +110,36 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
         )
 
+    def test_bog84_local_intake_discovers_relocated_claim_from_mountinfo(self):
+        root = Path(self.tmp.name).resolve()
+        mountinfo = root / "mountinfo"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for full_claim in (False, True):
+            with self.subTest(full_claim=full_claim):
+                source = journeys.BOG84_WORKER_SCRATCH
+                if full_claim:
+                    source = source.parent
+                target = str(root / "workload").replace(" ", r"\040")
+                mountinfo.write_text(f"31 22 8:1 {source} {target} rw - ext4 /dev/sda1 rw\n")
+                with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+                    self.check_bog84_workload_setup(
+                        (("native", 0),) if native else (("400000", 4),), native=native,
+                        selected_ids=[journeys.BOG84_INTAKE], worker_layout=full_claim, worker_root_env=None,
+                        job_env={"BOG84_O4_WORKLOAD": "", "BOG84_WORKLOAD_ROOT": "", "TMPDIR": "",
+                                 "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": ""},
+                    )
+
+    def test_bog84_mountinfo_ignores_unrelated_and_overlay_mounts(self):
+        mountinfo = Path(self.tmp.name) / "mountinfo"
+        mountinfo.write_text(
+            "31 22 8:1 /unrelated/scratch /other rw - ext4 /dev/sda1 rw\n"
+            "32 22 0:6 /srv/bog-84-workload/scratch /wrong-fs rw - overlay overlay rw\n"
+            r"33 22 8:1 /srv/bog-84-workload/scratch /with\040space rw - ext4 /dev/sda1 rw" "\n"
+        )
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.assertEqual(list(journeys.bog84_mounted_scratch(journeys.BOG84_WORKER_SCRATCH)),
+                             [Path("/with space")])
+
     def test_bog84_local_intake_enters_frozen_journey_with_configured_workload_root(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         workload = Path(self.tmp.name).resolve() / "workload"

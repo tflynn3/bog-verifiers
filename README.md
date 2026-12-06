@@ -115,7 +115,10 @@ With no explicit override, the runner also checks the worker's provisioned
 directories. Each fallback must support creating private scratch on ext4.
 The verifier uses the same ext4 lookup for checkout and build staging, and
 sets `TMPDIR` and `GOTMPDIR` to its private staging directory when that
-lookup succeeds. An overlay-only Job remains an infrastructure error.
+lookup succeeds. If the usual paths fail, the runner also checks ext4 bind
+mounts whose filesystem root identifies the provisioned workload directory
+or its `scratch` subdirectory. This handles claim mounts exposed at a
+different path. An overlay-only Job remains an infrastructure error.
 
 Managed runs require the patched kslip controller described below to add the
 mount when it creates the Job. To prepare a retry from an existing Job and

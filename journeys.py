@@ -49,6 +49,7 @@ BOG84_WORKLOAD_MOUNT = Path("/bog-workload")
 BOG84_WORKER_SCRATCH = Path("/srv/bog-84-workload/scratch")
 BOG84_DEFAULT_TMP = Path("/tmp")
 BOG84_VAR_TMP = Path("/var/tmp")
+LINUX_MOUNTINFO = Path("/proc/self/mountinfo")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
@@ -186,6 +187,25 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
+def bog84_mounted_scratch(worker_scratch):
+    """Find the provisioned claim when its bind mount uses a different target."""
+    try:
+        mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
+    except OSError:
+        return
+    for line in mounts.splitlines():
+        mount, _, filesystem = line.partition(" - ")
+        fields = mount.split()
+        if len(fields) < 6 or not filesystem.startswith("ext4 "):
+            continue
+        root, target = (Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value))
+                        for value in fields[3:5])
+        if root == worker_scratch:
+            yield target
+        elif root == worker_scratch.parent:
+            yield target / "scratch"
+
+
 def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = bog84_workdir(os.environ)
@@ -205,8 +225,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
     native_workdir = override is not None and (
         override == BOG84_WORKER_SCRATCH.parent or BOG84_WORKER_SCRATCH.parent in override.parents
     )
-    if (override is None or controller_workdir or native_workdir or
-            any(override == mount or mount in override.parents for mount in workload_mounts)):
+    use_claim_fallback = (override is None or controller_workdir or native_workdir or
+                          any(override == mount or mount in override.parents for mount in workload_mounts))
+    if use_claim_fallback:
         # A retained claim path can disappear when the claim is remounted.
         # Try the known claim layouts before temporary storage.
         mounts += workload_mounts
@@ -220,6 +241,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
             # alias. Keep the explicit directory first and qualify its child
             # independently if the root is an unwritable mount or on overlay.
             roots.append(mount / "scratch")
+    worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
+    if use_claim_fallback:
+        roots.extend(bog84_mounted_scratch(worker_scratch))
     if override is None or controller_workdir:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
@@ -231,7 +255,7 @@ def bog84_intake_workspace(work=None, *, staging=False):
             roots.append(Path(artifact_dir))
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
-        roots.extend((bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH), BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
+        roots.extend((worker_scratch, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
     checked = []
     for path in dict.fromkeys(roots):
         try:
