@@ -277,6 +277,7 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(malformed, [])
         self.assertEqual(ids, ["bog/8.4/O1/J1", "bog/8.4/O1/J2", journeys.BOG84_INTAKE])
         self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+        self.assertEqual(env["KSLIP_PARAM_ARTIFACT_DIR"], "/bog-workload")
         self.assertEqual(env["TMPDIR"], "/bog-workload")
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup(((quota, 4),), selected_ids=[journeys.BOG84_INTAKE], job_env=env)

@@ -121,8 +121,10 @@ or its `scratch` subdirectory. This handles claim mounts exposed at a
 different path. An overlay-only Job remains an infrastructure error.
 
 Managed runs require the patched kslip controller described below to add the
-mount when it creates the Job. To prepare a retry from an existing Job and
-check the destination cluster, run
+mount when it creates the Job. For local O1/J3, the controller maps retained
+paths under `/srv/bog-84-workload` or `/bog-workload` to the scratch mount and
+defaults evidence storage to that mount. To prepare a retry from an existing
+Job and check the destination cluster, run
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json

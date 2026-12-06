@@ -25,7 +25,7 @@
 +	"strings"
 +	"time"
 
-@@ -423,7 +424,106 @@
+@@ -423,7 +424,109 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -111,10 +111,13 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
-+	if path := params["BOG84_WORKDIR"]; o4 || path == "" || ((o2Search || density) && path == "/bog-workload/scratch") {
++	if path := params["BOG84_WORKDIR"]; o4 || path == "" ||
++		(localIntake && (strings.HasPrefix(path, "/bog-workload/") ||
++			path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/"))) ||
++		((o2Search || density) && path == "/bog-workload/scratch") {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
-+	if o4 && params["ARTIFACT_DIR"] == "" {
++	if (localIntake || o4) && params["ARTIFACT_DIR"] == "" {
 +		setParam("ARTIFACT_DIR", "/bog-workload")
 +	}
 +	if localIntake || o4 {
@@ -139,7 +142,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,206 @@
 +package workflow
 +
 +import (
@@ -164,6 +167,8 @@
 +	}{
 +		{"default local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"qualified worker label", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "", 4000, 1},
++		{"retained host O1/J3 path", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
++		{"retained claim O1/J3 path", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"explicit local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "bog-linux-01", 4000, 1},
 +		{"cloud O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "gcp-us-central1", 1000, 0},
 +		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", "", 4000, 1},
@@ -193,6 +198,9 @@
 +			}
 +			wantWorkdir := ""
 +			wantArtifacts := ""
++			if strings.Contains(tc.ids, "bog/8.4/O1/J3") && tc.host != "gcp-us-central1" {
++				wantArtifacts = "/bog-workload"
++			}
 +			switch tc.name {
 +			case "live intake", "raw search", "both":
 +				params["bog84_workdir"], wantArtifacts = "/bog-workload/stale", "/bog-workload"
@@ -208,6 +216,10 @@
 +				wantWorkdir = "/bog-workload"
 +			case "live intake", "raw search", "both", "operator tool", "concurrent raw search", "archive density", "uppercase O2 parameters", "combined O2", "operator density":
 +				wantWorkdir = "/bog-workload"
++			case "retained host O1/J3 path":
++				params["bog84_workdir"], wantWorkdir = "/srv/bog-84-workload/scratch", "/bog-workload"
++			case "retained claim O1/J3 path":
++				params["bog84_workdir"], wantWorkdir = "/bog-workload/stale", "/bog-workload"
 +			case "explicit local O1/J3":
 +				params["bog84_workdir"] = "/custom/scratch"
 +				wantWorkdir = "/custom/scratch"
@@ -219,6 +231,8 @@
 +			var output string
 +			switch tc.name {
 +			case "default local O1/J3":
++				params["commit"] = strings.Repeat("b", 40)
++			case "retained host O1/J3 path":
 +				params["commit"] = strings.Repeat("b", 40)
 +				output = os.Getenv("BOG84_O1_JOB_SPEC")
 +			case "both":
