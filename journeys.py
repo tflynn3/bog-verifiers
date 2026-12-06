@@ -225,6 +225,8 @@ def bog84_mounted_workload(env, relative):
             # A local claim backed by the filesystem root may expose its
             # entire tree through the named bind.
             yield target / workload_input
+        elif named_subpath and relative == "scratch" and root.is_relative_to("/scratch"):
+            yield target
         elif named_subpath and root == Path("/", workload_input.parts[0]):
             yield target.joinpath(*workload_input.parts[1:])
         elif target.name == worker_root.name:
@@ -238,6 +240,11 @@ def bog84_mounted_workload(env, relative):
                 # A filesystem root alone provides no evidence of a claim.
                 if root != Path("/") or os.access(candidate, os.F_OK):
                     yield candidate
+            elif relative == "scratch" and root.is_relative_to(input_path):
+                # A retry may expose only its private directory within claim
+                # scratch. The launcher still checks the effective mount and
+                # creates a private journey directory there as the verifier UID.
+                yield target
 
 
 def bog84_intake_workspace(work=None, *, staging=False):
