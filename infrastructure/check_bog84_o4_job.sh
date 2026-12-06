@@ -544,7 +544,8 @@ if [ -n "$prepare" ]; then
                   .ids | split(",") | map(gsub("^\\s+|\\s+$"; "")) |
                   any(.[]; . as $id | ($selected | index($id)) != null and
                       (($prepare == "o1" and $id == "bog/8.4/O1/J3") or
-                       ($prepare == "o2" and ($id == "bog/8.4/O2/J2" or $id == "bog/8.4/O2/J3"))))) // false);
+                       ($prepare == "o2" and ($id == "bog/8.4/O2/J2" or $id == "bog/8.4/O2/J3")) or
+                       ($prepare == "o4" and ($id == "bog/8.4/O4/J1" or $id == "bog/8.4/O4/J2"))))) // false);
             .metadata as $meta |
             .spec as $spec |
             ([.status.steps[] | select(.name == $step)] | if length == 1 then .[0].verification else null end) as $status |

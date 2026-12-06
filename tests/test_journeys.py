@@ -1776,6 +1776,28 @@ class JourneysTest(unittest.TestCase):
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup((("100000", 4), (quota, 4)), selected_ids=ids, job_env=env)
 
+        # The aggregate can reject when one journey fails and its sibling
+        # cannot start. Recovery must rerun both with the same pinned inputs.
+        for unavailable in ids:
+            with self.subTest(unavailable=unavailable):
+                verification["attempts"] = [{
+                    "outcome": "Rejected",
+                    "diagnostic": f"candidate rejected; 1 journey(s) could not run: {unavailable}",
+                }]
+                workflow_file.write_text(json.dumps(workflow))
+                repaired = subprocess.run(recover, env=recover_env, check=True,
+                                          capture_output=True, text=True, timeout=5)
+                self.assertEqual(json.loads(repaired.stdout), json.loads(proc.stdout))
+                [verifier] = json.loads(repaired.stdout)["spec"]["template"]["spec"]["containers"]
+                repaired_env = {item["name"]: item["value"] for item in verifier["env"]}
+                self.check_bog84_workload_setup(((quota, 4),), selected_ids=ids, job_env=repaired_env)
+        verification["attempts"] = [{"outcome": "Rejected", "diagnostic": "candidate rejected"}]
+        workflow_file.write_text(json.dumps(workflow))
+        rejected = subprocess.run(recover, env=recover_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+        verification["attempts"] = [{"outcome": "InfrastructureError"}]
+        workflow_file.write_text(json.dumps(workflow))
+
         storage_admission = source.parent / "storage-admission.json"
         storage_applied = source.parent / "storage-applied.json"
         pending_claim = dict(claim, status={"phase": "Pending"})
