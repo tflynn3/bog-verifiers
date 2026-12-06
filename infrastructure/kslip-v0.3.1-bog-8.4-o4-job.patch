@@ -139,7 +139,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,190 @@
 +package workflow
 +
 +import (
@@ -213,8 +213,17 @@
 +			if tc.host != "" {
 +				params["bog84_host"] = tc.host
 +			}
-+			job := state.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{Namespace: "kagent", Name: "bog84-smoke"}, 1800, params, nil, nil)
-+			if output := os.Getenv("BOG84_O2_JOB_SPEC"); output != "" && tc.name == "combined O2" {
++			evidence := &v1.WorkflowVerification{Image: "registry.example/bog-verifier@sha256:" + strings.Repeat("a", 64)}
++			var output string
++			switch tc.name {
++			case "both":
++				params["commit"] = strings.Repeat("b", 40)
++				output = os.Getenv("BOG84_O4_JOB_SPEC")
++			case "combined O2":
++				output = os.Getenv("BOG84_O2_JOB_SPEC")
++			}
++			job := state.verifierJob(step, evidence, client.ObjectKey{Namespace: "kagent", Name: "bog84-smoke"}, 1800, params, nil, nil)
++			if output != "" {
 +				job.APIVersion, job.Kind = "batch/v1", "Job"
 +				data, err := json.Marshal(job)
 +				if err != nil {

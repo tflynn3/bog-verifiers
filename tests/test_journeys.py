@@ -109,6 +109,32 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
         self.assertIn("O2 workspace override /unmounted", rejected.stderr)
 
+    @unittest.skipUnless(os.environ.get("BOG84_O4_JOB_SPEC"), "requires the patched kslip Job builder output")
+    def test_bog84_managed_o4_job_launches_frozen_entrypoints(self):
+        source = Path(os.environ["BOG84_O4_JOB_SPEC"])
+        job = json.loads(source.read_text())
+        checker = ROOT / "infrastructure/check_bog84_o4_job.sh"
+        checked = subprocess.run([checker, "--manifest", source], capture_output=True, text=True, timeout=5)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+        pod = job["spec"]["template"]["spec"]
+        [container] = pod["containers"]
+        env = {item["name"]: item.get("value", "") for item in container["env"]}
+        ids, malformed = journeys.requested_journeys(env["KSLIP_PARAM_JOURNEYS"])
+        self.assertEqual(malformed, [])
+        self.assertEqual(ids, sorted(journeys.BOG84_O4_JOURNEYS))
+        quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
+        self.check_bog84_workload_setup((("100000", 4), (quota, 4)), selected_ids=ids, job_env=env)
+
+        container["volumeMounts"] = [
+            mount for mount in container["volumeMounts"] if mount["mountPath"] != "/bog-workload"
+        ]
+        invalid = Path(self.tmp.name) / "missing-scratch-mount.json"
+        invalid.write_text(json.dumps(job))
+        rejected = subprocess.run([checker, "--manifest", invalid], capture_output=True, text=True, timeout=5)
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("lacks Bog 8.4 benchmark provisioning", rejected.stderr)
+
     def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
         registry = journeys.load_registry(ROOT / "journeys")
         smoke = dedent("""\
@@ -1652,15 +1678,17 @@ class JourneysTest(unittest.TestCase):
             """))
         ssh.chmod(0o755)
         for image in ("", "registry.example/kslip:latest"):
-            calls.write_text("")
-            preflight = subprocess.run(
-                [command[0], "--preflight-o2-managed", "kagent"],
-                env=dict(env, BOG84_KSLIP_IMAGE=image, BOG84_RETRY_WORKER_SSH="bench@example.test"),
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
-            self.assertIn("published patched controller image by digest", preflight.stderr)
-            self.assertEqual(calls.read_text(), "")
+            for objective in ("o2", "o4"):
+                with self.subTest(managed_preflight=objective, image=image):
+                    calls.write_text("")
+                    preflight = subprocess.run(
+                        [command[0], f"--preflight-{objective}-managed", "kagent"],
+                        env=dict(env, BOG84_KSLIP_IMAGE=image, BOG84_RETRY_WORKER_SSH="bench@example.test"),
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
+                    self.assertIn("published patched controller image by digest", preflight.stderr)
+                    self.assertEqual(calls.read_text(), "")
         for ready, expected in (("0", 0), ("2", 2)):
             with self.subTest(managed_o2_preflight=ready):
                 calls.write_text("")

@@ -282,7 +282,7 @@ same_retry_inputs() {
     ' >/dev/null
 }
 
-if { "$rollout" || [ "$managed" = o2 ]; } && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
+if { "$rollout" || [ -n "$managed" ]; } && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$'; then
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
     exit 2
