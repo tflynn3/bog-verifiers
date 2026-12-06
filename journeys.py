@@ -186,7 +186,7 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_intake_workspace(work=None, *, staging=False, local_intake=False):
+def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = bog84_workdir(os.environ)
     workload_mounts = bog84_workload_roots(os.environ)
@@ -199,13 +199,14 @@ def bog84_intake_workspace(work=None, *, staging=False, local_intake=False):
     controller_default = configured and Path(configured) in {
         BOG84_WORKLOAD_MOUNT, BOG84_WORKLOAD_MOUNT / "scratch",
     }
-    # For other O1 overrides beneath the claim, only try its known aliases.
-    if local_intake and configured and BOG84_WORKLOAD_MOUNT in Path(configured).parents:
-        mounts = (Path(configured), *workload_mounts)
     if controller_default:
         # A full-claim layout uses /bog-workload/scratch. A scratch-only mount
         # puts that directory at /bog-workload. Qualify either layout and any
         # provisioned aliases when the retained default no longer works.
+        mounts = (Path(configured), *workload_mounts)
+    elif configured and any(mount in Path(configured).parents for mount in workload_mounts):
+        # A retained subdirectory may disappear when a full claim is remounted
+        # as scratch-only. Keep the explicit path first, then try claim aliases.
         mounts = (Path(configured), *workload_mounts)
     roots = []
     for mount in mounts:
@@ -312,7 +313,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     extra = {"host": host} if observed else {}
     try:
         if require_ext4:
-            workspace = bog84_intake_workspace(work, local_intake=journey_id == BOG84_INTAKE)
+            workspace = bog84_intake_workspace(work)
         elif bog84_o4_search and not explicit_bog84_root:
             # Share O4's provisioned scratch discovery. Standalone raw search
             # without a workload mount can still use ordinary temporary storage.
@@ -515,7 +516,7 @@ def main(source, work, sha, verify):
     if all(bog84_requires_ext4(journey_id, qualification_host) for journey_id in ids):
         (work / "stage").write_text("qualify Bog 8.4 scratch")
         try:
-            with bog84_intake_workspace(work, local_intake=BOG84_INTAKE in ids):
+            with bog84_intake_workspace(work):
                 pass
         except (OSError, ValueError) as exc:
             result["suites"] = [{"name": journey_id, "status": "infra_error",

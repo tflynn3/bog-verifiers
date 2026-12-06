@@ -423,6 +423,12 @@ class JourneysTest(unittest.TestCase):
                 "EXPECTED_VERIFIER_TMP": "1",
             }),
             (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(worker_root / "retired-scratch"),
+                "BOG84_O4_WORKLOAD": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
+                "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
                 "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
                 "BOG84_O4_WORKLOAD": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
                 "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
@@ -2480,6 +2486,18 @@ class JourneysTest(unittest.TestCase):
             standard_mount=True,
         )
         self.assertFalse((mount / "scratch").exists())
+
+    def test_bog84_o4_recovers_stale_workdir_below_workload_root(self):
+        root = Path(self.tmp.name).resolve() / "workload"
+        stale = root / "retired-scratch"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+            worker_root_env="KSLIP_PARAM_BOG84_WORKLOAD_ROOT",
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(stale)},
+        )
+        self.assertFalse(stale.exists())
 
     def test_bog84_o4_reaches_workload_setup_with_provisioned_worker_root(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
