@@ -1578,7 +1578,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_native_o4_reaches_intake_and_raw_search_setup(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
-                                       job_env={"BOG84_O4_WORKLOAD": ""}, standard_mount=True)
+                                       job_env={"KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload"})
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux runner with four CPUs")
@@ -1716,6 +1716,7 @@ class JourneysTest(unittest.TestCase):
 
             def begin_search(name):
                 assert name == "bog-v8.3.0"
+                assert Path(os.environ["TMPDIR"]) == work == Path(tempfile.gettempdir())
                 assert (work / "k8s").is_dir(), "J2 did not create its first raw-search workspace"
                 with patch.object(bench.shutil, "which", side_effect=lambda path: path):
                     assert bench.tool("clickhouse", "SLIPWAY_PARAM_BOG84_CLICKHOUSE") == "/bog-tools/clickhouse"
@@ -2099,6 +2100,21 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot create journey workspace", diagnostic)
         self.assertIn(missing, diagnostic)
+
+    def test_bog84_o4_managed_explicit_workspace_must_be_ext4(self):
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        workload = Path(self.tmp.name).resolve() / "workload"
+        workload.mkdir()
+        env = {"BOG84_O4_WORKLOAD": str(workload), "KSLIP_PARAM_BOG84_WORKDIR": str(workload)}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
+             patch.object(journeys.subprocess, "run") as child:
+            results = journeys.run_journeys(ids, journeys.load_registry(), self.binary, timeout=5)
+        child.assert_not_called()
+        self.assertEqual([result["status"] for result in results], ["infra_error", "infra_error"])
+        for result in results:
+            self.assertIn(f"{workload} is overlay", result["diagnostic"])
+        self.check_bog84_workload_setup((("100000", 4), ("400000", 4)), selected_ids=ids, job_env=env)
 
     def test_pass_fail_and_harness_errors_are_distinguished(self):
         results = {r["name"]: r for r in self.run_ids(

@@ -138,7 +138,7 @@ def bog83_ext4_workspace(work=None):
 
 
 def bog84_intake_workspace(work=None):
-    """Create private scratch on qualified ext4 for the frozen local intake benchmark."""
+    """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if configured:
         roots = [Path(configured)]
@@ -190,9 +190,13 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
+    managed_o4_search = bog84_o4_search and (
+        os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
+    )
+    require_ext4 = bog84_local_intake or managed_o4_search
     extra = {"host": host} if observed else {}
     try:
-        if bog84_local_intake:
+        if require_ext4:
             workspace = bog84_intake_workspace(work)
         elif bog84_o4_search and not explicit_bog84_root:
             # Share O4's provisioned scratch discovery. Standalone raw search
@@ -200,8 +204,6 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             try:
                 workspace = bog84_intake_workspace(work)
             except ValueError:
-                if bog84_root or BOG84_WORKLOAD_MOUNT.is_dir():
-                    raise
                 workspace = tempfile.TemporaryDirectory(prefix="bog-journey-")
         elif local_ext4:
             workspace = bog83_ext4_workspace(work)
@@ -214,7 +216,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                       f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                       f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
         elif bog84_local_intake or bog84_o4_search:
-            workspace_kind = "writable ext4" if bog84_local_intake else "writable"
+            workspace_kind = "writable ext4" if require_ext4 else "writable"
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
                       f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a {workspace_kind} "
                       f"directory via {BOG84_WORKDIR_PARAM}, the runner's temporary directory, "
@@ -247,7 +249,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
         if bog84_root or bog84_local_intake or bog84_o4_search:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
-        if bog84_local_intake:
+        if bog84_local_intake or bog84_o4_search:
             env["TMPDIR"] = tmp
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
