@@ -195,7 +195,7 @@ def bog84_intake_workspace(work=None, *, staging=False):
         roots.append(mount)
     if controller_default and bog84_worker_root(os.environ):
         roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
-    if not configured:
+    if not configured or controller_default:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                      if os.environ.get(name))
@@ -251,7 +251,8 @@ def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
                   f"or set {BOG84_WORKDIR_PARAM} to a {kind} directory")
     if journey_id in BOG84_O4_JOURNEYS:
         diagnostic += ("; check the managed Job's worker, claim and four-CPU limit "
-                       "with infrastructure/check_bog84_o4_job.sh")
+                       "with infrastructure/check_bog84_o4_job.sh; recover an unprovisioned "
+                       "run with --prepare-o4-run and --preflight-o4 on the benchmark cluster")
     diagnostic = f"{diagnostic}; {exc}"
     if journey_id == BOG84_INTAKE:
         diagnostic += ("; for an unmounted managed Job, use "

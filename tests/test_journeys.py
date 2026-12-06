@@ -392,6 +392,12 @@ class JourneysTest(unittest.TestCase):
                 "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
                 "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(worker_scratch),
             }))
+            cases.append((sorted(journeys.BOG84_O4_JOURNEYS), {
+                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
+                "TMPDIR": str(artifact_dir), "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
+                "EXPECTED_ARTIFACT_ROOT": str(workload),
+            }))
         for ids, extra in cases:
             with self.subTest(ids=ids):
                 selected = ",".join(ids)
@@ -399,12 +405,12 @@ class JourneysTest(unittest.TestCase):
                                       env={**env, "KSLIP_PARAM_JOURNEYS": selected, **extra},
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertEqual(list(workload.iterdir()), [])
                 if "KSLIP_PARAM_ARTIFACT_DIR" in extra:
                     report_root = Path(extra.get("EXPECTED_ARTIFACT_ROOT", artifact_dir))
                     [report] = report_root.glob("bog-verify-*/result.json")
                     self.assertEqual(report.read_text(), selected)
                     shutil.rmtree(report.parent)
+                self.assertEqual(list(workload.iterdir()), [])
                 self.assertEqual(list(worker_scratch.iterdir()), [])
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
@@ -2316,6 +2322,15 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup(
             (("native", 0),) if native else (("400000", 4),),
             selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), native=native, managed_tmpdir="GOTMPDIR",
+        )
+
+    def test_bog84_o4_uses_ext4_go_scratch_when_controller_mount_is_missing(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        missing = Path(self.tmp.name).resolve() / "missing-controller-mount"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), native=native, managed_tmpdir="GOTMPDIR",
+            default_mount=missing, job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(missing)},
         )
 
     def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):

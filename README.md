@@ -347,8 +347,9 @@ different path. When the provisioned tree is already visible inside the verifier
 at an alternate mount, set the workflow parameter `bog84_workload_root` to that
 path. The verifier discovers its `scratch` directory and `tools/clickhouse`
 there and qualifies scratch as writable ext4 before launching O4.
-If the default `/bog-workload` mount is absent or unqualified, the configured
-tree can supply scratch when the Job still passes `BOG84_WORKDIR=/bog-workload`.
+If the default `/bog-workload` mount is absent or unqualified, staging and both
+journeys also check the configured worker tree and temporary directories for
+writable ext4 scratch, including when the Job passes `BOG84_WORKDIR=/bog-workload`.
 Default artifact output follows the qualified scratch. O4/J2 and its runtime
 probe can use the tree's ClickHouse when `/bog-tools/clickhouse` is absent.
 For a direct launch with the whole provisioned tree mounted at `/bog-workload`
