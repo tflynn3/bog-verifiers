@@ -25,7 +25,7 @@
 +	"strings"
 +	"time"
 
-@@ -423,7 +424,114 @@
+@@ -423,7 +424,121 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -111,12 +111,20 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
++	workloadRoot := strings.TrimRight(params["BOG84_WORKLOAD_ROOT"], "/")
++	retainedClaimPath := func(path string) bool {
++		return path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/") ||
++			strings.HasPrefix(path, "/bog-workload/") ||
++			(strings.HasPrefix(workloadRoot, "/") &&
++				(path == workloadRoot || strings.HasPrefix(path, workloadRoot+"/")))
++	}
 +	if path := params["BOG84_WORKDIR"]; o4 || path == "" ||
-+		((localIntake || o2Search || density) && (strings.HasPrefix(path, "/bog-workload/") ||
++		(localIntake && retainedClaimPath(path)) ||
++		((o2Search || density) && (strings.HasPrefix(path, "/bog-workload/") ||
 +			path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/"))) {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
-+	if o4 || (localIntake && params["ARTIFACT_DIR"] == "") {
++	if path := params["ARTIFACT_DIR"]; o4 || (localIntake && (path == "" || retainedClaimPath(path))) {
 +		setParam("ARTIFACT_DIR", "/bog-workload")
 +	}
 +	if localIntake || o4 {
@@ -130,7 +138,6 @@
 +	}
 +	// An O4 Job mounts the scratch subdirectory and tools separately. Map
 +	// retained paths to the tools mount just as standalone retry does.
-+	workloadRoot := strings.TrimRight(params["BOG84_WORKLOAD_ROOT"], "/")
 +	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" ||
 +		path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse" ||
 +		path == "/srv/bog-84-workload/tools/clickhouse" ||
@@ -147,7 +154,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,215 @@
 +package workflow
 +
 +import (
@@ -173,6 +180,7 @@
 +		{"default local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"qualified worker label", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"retained host O1/J3 path", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
++		{"retained custom O1/J3 path", "bog-blackbox", "journeys", "bog/8.4/O1/J1,bog/8.4/O1/J2,bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"retained claim O1/J3 path", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "", 4000, 1},
 +		{"explicit local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "bog-linux-01", 4000, 1},
 +		{"cloud O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "gcp-us-central1", 1000, 0},
@@ -227,6 +235,10 @@
 +				wantWorkdir = "/bog-workload"
 +			case "retained host O1/J3 path":
 +				params["bog84_workdir"], wantWorkdir = "/srv/bog-84-workload/scratch", "/bog-workload"
++			case "retained custom O1/J3 path":
++				params["bog84_workload_root"] = "/mnt/old-claim/"
++				params["bog84_workdir"], wantWorkdir = "/mnt/old-claim/scratch", "/bog-workload"
++				params["artifact_dir"] = "/mnt/old-claim/evidence"
 +			case "retained claim O1/J3 path":
 +				params["bog84_workdir"], wantWorkdir = "/bog-workload/stale", "/bog-workload"
 +			case "explicit local O1/J3":
@@ -241,7 +253,7 @@
 +			switch tc.name {
 +			case "default local O1/J3":
 +				params["commit"] = strings.Repeat("b", 40)
-+			case "retained host O1/J3 path":
++			case "retained custom O1/J3 path":
 +				params["commit"] = strings.Repeat("b", 40)
 +				output = os.Getenv("BOG84_O1_JOB_SPEC")
 +			case "both":

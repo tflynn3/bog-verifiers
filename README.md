@@ -131,7 +131,8 @@ qualified worker and bound claim needs a retry on a qualified destination.
 
 Managed runs require the patched kslip controller described below to add the
 mount when it creates the Job. For local O1/J3, the controller maps retained
-paths under `/srv/bog-84-workload` or `/bog-workload` to the scratch mount and
+workspace and artifact paths under `/srv/bog-84-workload`, `/bog-workload`, or
+the absolute `BOG84_WORKLOAD_ROOT` parameter to the scratch mount. It also
 defaults evidence storage to that mount. To prepare a retry from an existing
 Job and check the destination cluster, run
 
