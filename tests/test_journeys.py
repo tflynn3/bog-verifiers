@@ -141,6 +141,26 @@ class JourneysTest(unittest.TestCase):
             self.assertEqual(list(journeys.bog84_mounted_workload({}, "scratch")),
                              [Path("/with space")])
 
+    def test_bog84_o4_executes_from_remounted_claim_on_separate_srv_filesystem(self):
+        root = Path(self.tmp.name).resolve()
+        old_mount = root / "unmounted"
+        mountinfo = root / "mountinfo"
+        target = str(root / "workload").replace(" ", r"\040")
+        mountinfo.write_text(
+            f"31 22 8:1 /bog-84-workload {target} rw - ext4 /dev/sdb1 rw\n"
+        )
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                worker_layout=True, worker_root_env=None, default_mount=old_mount,
+                job_env={"BOG84_WORKLOAD_ROOT": "", "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "",
+                         "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "",
+                         "KSLIP_PARAM_BOG84_WORKDIR": str(old_mount / "old-scratch"),
+                         "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+            )
+
     def test_bog84_o2_j2_uses_relocated_claim_after_cpu_qualification(self):
         root = Path(self.tmp.name).resolve()
         mountinfo = root / "mountinfo"
