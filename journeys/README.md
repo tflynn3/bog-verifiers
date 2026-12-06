@@ -286,8 +286,13 @@ checks and stops at intake or comparator setup before running the benchmarks.
 
 ```sh
 bog-linux run -- env BOG84_NATIVE_SMOKE=1 python3 -B -m unittest \
-  tests.test_journeys.JourneysTest.test_bog84_native_cpu_and_workspace_smoke
+  tests.test_journeys.JourneysTest.test_bog84_native_cpu_and_workspace_smoke \
+  tests.test_journeys.JourneysTest.test_bog84_native_o2_journeys_reach_comparison_and_archive_setup
 ```
+
+The O2 smoke runs J2 through CPU qualification into comparator setup. It
+publishes a small test density bundle and runs J3 through checksum validation
+into archive setup.
 
 For O2/J2, O3/J2 and O4/J2, provision the Linux ClickHouse 26.12.1.1370
 multicall executable and set `SLIPWAY_PARAM_BOG84_CLICKHOUSE` to its path.

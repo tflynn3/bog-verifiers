@@ -29,6 +29,7 @@ fi
 runtime=false
 runtime_retry=
 rollout=false
+rollout_o2=false
 standalone=false
 manifest=false
 prepare=
@@ -75,7 +76,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--rollout|--rollout-o2|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -84,7 +85,12 @@ job=$2
 case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
-    --rollout) rollout=true; namespace=$2; job= ;;
+    --rollout|--rollout-o2)
+        rollout=true
+        if [ "$1" = --rollout-o2 ]; then rollout_o2=true; fi
+        namespace=$2
+        job=
+        ;;
     --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
 esac
@@ -221,6 +227,19 @@ kube() {
     kubectl --request-timeout=5s "$@"
 }
 
+check_worker_inputs() {
+    check=$1
+    infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || return 2
+    probe=$(jq -nr --arg worker "$worker" --arg root "$workload_root" --arg check "$check" '
+        ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $worker, "BOG84_O2_NODE=" + $worker,
+         "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
+        | @sh') || return 2
+    probe_script=$(cat "$infra/bog84_density_check.sh" "$infra/provision_bog84_o4.sh") || return 2
+    printf '%s\n' "$probe_script" |
+        ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            -- "$BOG84_RETRY_WORKER_SSH" "$probe"
+}
+
 same_retry_inputs() {
     printf '%s\n' "$1" "$2" | jq -es --arg retry "$selection" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
@@ -252,6 +271,10 @@ same_retry_inputs() {
     ' >/dev/null
 }
 
+if "$rollout_o2" && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+    echo 'Set BOG84_RETRY_WORKER_SSH to verify the worker O2 scratch, ClickHouse and density bundle before rollout' >&2
+    exit 2
+fi
 if "$rollout" && ! printf '%s\n' "${BOG84_KSLIP_IMAGE:-}" |
     grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$'; then
     echo "Set BOG84_KSLIP_IMAGE to the published patched controller image by digest" >&2
@@ -304,6 +327,10 @@ image=
 if ! "$standalone"; then
     if "$rollout"; then
         [ "$failed" -eq 0 ] || exit 2
+        if "$rollout_o2" && ! check_worker_inputs --check-o2; then
+            echo "O2 rollout could not verify worker inputs at $workload_root on $worker" >&2
+            exit 2
+        fi
         # The worker verified above must be the one used by newly generated Jobs.
         # Set it even when using the default, since a previous rollout may have selected another worker.
         controller_patch=$(jq -n --arg image "$BOG84_KSLIP_IMAGE" --arg worker "$worker" '
@@ -727,15 +754,7 @@ if [ -n "$retry_preflight" ]; then
                 else "--check-scratch" end
             end
         ') || exit 2
-        infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
-        probe=$(jq -nr --arg worker "$worker" --arg root "$workload_root" --arg check "$check" '
-            ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $worker, "BOG84_O2_NODE=" + $worker,
-             "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
-            | @sh') || exit 2
-        probe_script=$(cat "$infra/bog84_density_check.sh" "$infra/provision_bog84_o4.sh") || exit 2
-        if ! printf '%s\n' "$probe_script" |
-            ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
-                -- "$BOG84_RETRY_WORKER_SSH" "$probe"; then
+        if ! check_worker_inputs "$check"; then
             echo "O${retry_preflight#o} retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
             exit 2
         fi

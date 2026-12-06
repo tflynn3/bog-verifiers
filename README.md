@@ -189,9 +189,19 @@ sudo infrastructure/provision_bog84_o4.sh --check-o2
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
 tests the patch against the pinned kslip v0.3.1 source and publishes an amd64/arm64
-image. Use the digest reference from its job summary as `BOG84_KSLIP_IMAGE`
-with `infrastructure/check_bog84_o4_job.sh --rollout kagent` after the
-worker and claim are ready. Check the newly generated Job after rollout.
+image. Use the digest from its job summary and the SSH destination of the
+qualified worker. The O2 rollout checks the bound local claim, then verifies
+ext4 scratch, ClickHouse and the density bundle as UID 65532 on the worker
+before updating the controller. The SSH user needs noninteractive sudo.
+
+```sh
+BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \
+  infrastructure/check_bog84_o4_job.sh --rollout-o2 kagent
+infrastructure/check_bog84_o4_job.sh --runtime kagent NEW_JOB
+```
+
+Submit a fresh managed run after rollout and use its Job name for the runtime
+check. It verifies the actual CPU quota, affinity and mounted inputs.
 
 For a standalone retry, export the failed
 Job to a cluster with the qualified worker and bound claim. The retry keeps

@@ -1546,6 +1546,41 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(stale_worker.returncode, 2, stale_worker.stdout + stale_worker.stderr)
         self.assertIn("Controller workload hostname old-worker differs from expected bog-linux-01", stale_worker.stderr)
 
+        ssh = base / "ssh"
+        ssh.write_text(dedent("""\
+            #!/bin/sh
+            printf 'worker probe %s\\n' "$*" >> "$KUBE_CALLS"
+            script=$(cat)
+            case "$script" in *bog84_check_density*check_clickhouse*) ;; *) exit 3 ;; esac
+            exit "$PROBE_STATUS"
+            """))
+        ssh.chmod(0o755)
+        for destination, claim, probe_status, expected in (
+            ("", "Bound", 0, 2),
+            ("bench@example.test", "Pending", 0, 2),
+            ("bench@example.test", "Bound", 2, 2),
+            ("bench@example.test", "Bound", 0, 0),
+        ):
+            with self.subTest(destination=destination, claim=claim, probe_status=probe_status):
+                calls.write_text("")
+                rollout_env = dict(env, BOG84_RETRY_WORKER_SSH=destination, KUBE_CLAIM=claim,
+                                   PROBE_STATUS=str(probe_status))
+                proc = subprocess.run([command[0], "--rollout-o2", "kagent"], env=rollout_env,
+                                      capture_output=True, text=True, timeout=5)
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+                trace = calls.read_text()
+                probed = bool(destination) and claim == "Bound"
+                self.assertEqual("worker probe" in trace, probed, trace)
+                self.assertEqual("patch deployment" in trace, expected == 0, trace)
+                if probed:
+                    self.assertIn("'BOG84_WORKLOAD_ROOT=/srv/bog-84-workload'", trace)
+                    self.assertIn("'--check-o2'", trace)
+                    self.assertLess(trace.index("get pv "), trace.index("worker probe"))
+                    if expected == 0:
+                        self.assertLess(trace.index("worker probe"), trace.index("patch deployment"))
+                    else:
+                        self.assertIn("O2 rollout could not verify worker inputs", proc.stderr)
+
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
             with self.subTest(deployed_worker=deployed_worker):
