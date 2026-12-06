@@ -566,7 +566,7 @@ if [ -n "$prepare" ]; then
                  if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
                     ($tool == "" or $tool == "/bog-tools/clickhouse" or
                      $tool == "/bog-workload/tools/clickhouse" or
-                     ($prepare == "o2" and $tool == "/srv/bog-84-workload/tools/clickhouse")) then
+                     $tool == "/srv/bog-84-workload/tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
                      set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                  else . end |

@@ -198,7 +198,8 @@ def bog84_mounted_workload(env, relative):
     # Keep the claim name in each candidate so an unrelated /scratch bind
     # does not qualify as a workload mount.
     claim_parts = worker_root.parts[1:]
-    inputs = [Path("/", *claim_parts[start:], relative) for start in range(len(claim_parts))]
+    workload_input = Path(relative)
+    inputs = [Path("/", *claim_parts[start:], workload_input) for start in range(len(claim_parts))]
     try:
         mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
     except OSError:
@@ -215,12 +216,14 @@ def bog84_mounted_workload(env, relative):
         # below that target using its filesystem-relative path.
         if root == target == Path("/"):
             continue
-        # When the claim is a filesystem root, a scratch-only bind has root
-        # /scratch. A kubelet volume-subpaths target carries the volume name
+        # When the claim is a filesystem root, a bind has a root like /scratch
+        # or /tools. A kubelet volume-subpaths target carries the volume name
         # above the container name and mount index instead of at its leaf.
-        named_subpath = (relative == "scratch" and target.name.isdecimal() and
+        named_subpath = (target.name.isdecimal() and
                          target.parts[-4:-1] == ("volume-subpaths", "bog-84-workload", "verify"))
-        if target.name == worker_root.name or named_subpath:
+        if named_subpath and root == Path("/", workload_input.parts[0]):
+            yield target.joinpath(*workload_input.parts[1:])
+        elif target.name == worker_root.name:
             if root == Path("/") and (target / relative).exists():
                 yield target / relative
             elif root == Path("/scratch") and relative == "scratch":

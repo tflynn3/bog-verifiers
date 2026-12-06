@@ -161,6 +161,27 @@ class JourneysTest(unittest.TestCase):
                 worker_root_env=None, workload=target, job_env={"BOG84_O4_WORKLOAD": ""},
             )
 
+    def test_bog84_o4_launches_from_separate_kubelet_scratch_and_tools_binds(self):
+        root = Path(self.tmp.name).resolve()
+        mounts = root / "volume-subpaths" / "bog-84-workload" / "verify"
+        scratch, tools = mounts / "0", mounts / "1"
+        tools.mkdir(parents=True)
+        clickhouse = tools / "clickhouse"
+        clickhouse.touch(mode=0o755)
+        mountinfo = root / "mountinfo"
+        mountinfo.write_text(
+            f"31 22 8:1 /scratch {scratch} rw - ext4 /dev/sda1 rw\n"
+            f"32 22 8:1 /tools {tools} ro - ext4 /dev/sda1 rw\n"
+        )
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), workload=scratch,
+                job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload/retired",
+                         "EXPECTED_CLICKHOUSE": str(clickhouse)},
+            )
+
     def test_bog84_local_intake_uses_claim_below_separate_ext4_ancestor(self):
         root = Path(self.tmp.name).resolve()
         mountinfo = root / "mountinfo"
@@ -1457,11 +1478,12 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
         self.assertIn("O4/J1 requires BOG84_HOST=bog-linux-01", blocked.stderr)
 
-        for selected, custom_tool, expected_tool_mount in (
+        for selected, tool_override, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
+            (",".join(ids), "/srv/bog-84-workload/tools/clickhouse", True),
         ):
-            with self.subTest(journey=selected, custom_tool=custom_tool):
-                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_CLICKHOUSE=custom_tool)
+            with self.subTest(journey=selected, tool_override=tool_override):
+                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_CLICKHOUSE=tool_override)
                 verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
                 source.write_text(json.dumps(job))
                 proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
@@ -1472,11 +1494,11 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
-                                 "/bog-tools/clickhouse" if expected_tool_mount else custom_tool)
+                                 "/bog-tools/clickhouse" if expected_tool_mount else tool_override)
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"], env["KSLIP_PARAM_BOG84_CLICKHOUSE"])
-                if not custom_tool:
+                if expected_tool_mount or not tool_override:
                     quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
-                    self.check_bog84_workload_setup(((quota, 4),), selected_ids=[selected], job_env=env)
+                    self.check_bog84_workload_setup(((quota, 4),), selected_ids=selected.split(","), job_env=env)
 
         # Managed O4 Jobs can be collected before QA gets the failure report.
         # Recover directly from the retained step and launch the frozen scripts
