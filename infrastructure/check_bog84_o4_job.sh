@@ -2,6 +2,10 @@
 # Provision or check Bog 8.4 verifier Jobs and prepare qualified retries.
 set -eu
 
+get_workload_claim() {
+    kubectl --request-timeout=5s -n "$1" get pvc bog-84-workload --ignore-not-found -o json
+}
+
 case "${1:-}" in
 --retry-o1-job|--retry-o1-run|--retry-o2-job|--retry-o2-run|--retry-o4-job|--retry-o4-run)
     objective=${1#--retry-}
@@ -39,8 +43,12 @@ case "${1:-}" in
     fi
     repair_scratch=false
     if [ "$objective" = o1 ]; then
-        claim=$(kubectl --request-timeout=5s -n "$destination" get pvc bog-84-workload --ignore-not-found -o name) || exit 2
-        if [ -z "$claim" ]; then
+        claim=$(get_workload_claim "$destination") || exit 2
+        phase=
+        if [ -n "$claim" ]; then
+            phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || exit 2
+        fi
+        if [ -z "$claim" ] || [ "$phase" = Pending ]; then
             "$0" --provision-o1 "$destination" >&2 || exit 2
         else
             repair_scratch=true
@@ -335,6 +343,22 @@ if "$provision"; then
         exit 2
     fi
     objects=$("$0" --storage-o1 "$namespace") || exit 2
+    current_claim=$(get_workload_claim "$namespace") || exit 2
+    if [ -n "$current_claim" ] && printf '%s\n' "$current_claim" | jq -e '.status.phase == "Pending"' >/dev/null; then
+        # Complete an interrupted static binding without rewriting the existing claim.
+        if ! printf '%s\n' "$current_claim" | jq -e --argjson storage "$objects" '
+            ($storage.items[] | select(.kind == "PersistentVolumeClaim") | .spec) as $expected |
+            .metadata.deletionTimestamp == null and
+            (.spec | .volumeName == $expected.volumeName and .storageClassName == $expected.storageClassName and
+                (.volumeMode // "Filesystem") == "Filesystem" and .accessModes == $expected.accessModes and
+                .resources.requests == $expected.resources.requests and
+                .selector == null and .dataSource == null and .dataSourceRef == null)
+        ' >/dev/null; then
+            echo "Pending claim $namespace/bog-84-workload does not match the static workload claim" >&2
+            exit 2
+        fi
+        objects=$(printf '%s\n' "$objects" | jq -e '.items |= map(select(.kind == "PersistentVolume"))') || exit 2
+    fi
     existing=$(kube get pv bog-84-workload --ignore-not-found -o json) || exit 2
     if [ -n "$existing" ] && ! printf '%s\n' "$existing" | jq -e --arg ns "$namespace" '
         .spec.claimRef.namespace == $ns and .spec.claimRef.name == "bog-84-workload"

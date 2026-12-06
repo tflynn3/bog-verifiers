@@ -797,11 +797,13 @@ class JourneysTest(unittest.TestCase):
                 *" exec live-intake -c verify -- python3 -B -c "*)
                     printf '%s' "$*" > "$RUNTIME_PROBE"
                     ;;
-                *" -n benchmarks get pvc bog-84-workload --ignore-not-found -o name")
-                    [ "$KUBECONFIG" = "$BOG84_RETRY_KUBECONFIG" ] || exit 98
+                *" -n benchmarks get pvc bog-84-workload --ignore-not-found -o json")
+                    [ -z "${BOG84_RETRY_KUBECONFIG:-}" ] || [ "$KUBECONFIG" = "$BOG84_RETRY_KUBECONFIG" ] || exit 98
                     [ "${CLAIM_LOOKUP_ERROR:-0}" != 1 ] || exit 95
-                    if [ "${BOOTSTRAP_CLAIM:-0}" != 1 ] || [ -s "$STORAGE_APPLIED" ]; then
-                        echo persistentvolumeclaim/bog-84-workload
+                    if [ -n "${PENDING_CLAIM:-}" ] && [ ! -s "$STORAGE_APPLIED" ]; then
+                        printf '%s' "$PENDING_CLAIM"
+                    elif [ "${BOOTSTRAP_CLAIM:-0}" != 1 ] || [ -s "$STORAGE_APPLIED" ]; then
+                        echo '{"status":{"phase":"Bound"}}'
                     fi ;;
                 *" -n benchmarks get pvc "*)
                     [ "${BOOTSTRAP_CLAIM:-0}" != 1 ] || [ -s "$STORAGE_APPLIED" ] || exit 96
@@ -1112,6 +1114,30 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(json.loads(storage_applied.read_text()), json.loads(storage.stdout))
         [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         self.assertEqual(submitted_verify["image"], mirror)
+        submitted_env = {item["name"]: item["value"] for item in submitted_verify["env"]}
+        self.assertEqual(submitted_env, target_inputs)
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env=submitted_env)
+
+        # Recover a static claim left Pending when provisioning stopped before
+        # creating its PV. Preserve the claim and launch from the same retry inputs.
+        storage_admission.unlink()
+        storage_applied.unlink()
+        submitted_file.unlink()
+        pending_claim = dict(destination_claim, status={"phase": "Pending"})
+        unrelated_claim = dict(pending_claim, spec=dict(pending_claim["spec"], volumeName="other"))
+        blocked = subprocess.run(submit, env=dict(submit_env, PENDING_CLAIM=json.dumps(unrelated_claim)),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
+        self.assertIn("does not match the static workload claim", blocked.stderr)
+        self.assertFalse(storage_admission.exists())
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit, env=dict(submit_env, PENDING_CLAIM=json.dumps(pending_claim)),
+                                   check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
+        self.assertEqual(json.loads(storage_applied.read_text())["items"], json.loads(storage.stdout)["items"][:1])
+        self.assertEqual(storage_applied.read_text(), storage_admission.read_text())
+        [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         submitted_env = {item["name"]: item["value"] for item in submitted_verify["env"]}
         self.assertEqual(submitted_env, target_inputs)
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
