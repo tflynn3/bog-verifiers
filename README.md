@@ -221,8 +221,9 @@ and that UID 65532 can create private ext4 scratch at the path backing the claim
 For managed Jobs, set `BOG84_WORKLOAD_NODE` to that label when rendering
 storage with `--storage-o1` and when running `--rollout-o1` and
 `--preflight-o1-managed`. Both commands verify the local claim and check ext4
-scratch as UID 65532 over SSH. The rollout sets the controller image and
-workload hostname in the same Deployment update.
+scratch as UID 65532 over SSH. The rollout provisions a missing claim, completes
+a matching Pending claim, or repairs scratch on an existing qualified claim
+before updating the controller image and workload hostname together.
 
 ```sh
 BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \

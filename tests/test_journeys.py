@@ -2667,19 +2667,23 @@ class JourneysTest(unittest.TestCase):
                 else:
                     self.assertNotIn("patch deployment", trace)
 
-        repaired = base / "repaired"
-        rollout_o4 = [command[0], "--rollout-o4", "kagent"]
         repair_env = dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test", PROBE_STATUS="0",
-                          REPAIRED=str(repaired))
-        calls.write_text("")
-        result = subprocess.run(rollout_o4, env=repair_env, capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(repaired.exists())
-        trace = calls.read_text()
-        self.assertLess(trace.index("get pv "), trace.index("'--scratch-only'"))
-        self.assertLess(trace.index("'--scratch-only'"), trace.rindex("'--check-scratch'"))
-        self.assertLess(trace.rindex("'--check-scratch'"), trace.index("'--check-o4'"))
-        self.assertLess(trace.index("'--check-o4'"), trace.index("patch deployment"))
+                          REPAIRED=str(base / "repaired"))
+        for objective, check in (("o1", "--check-scratch"), ("o4", "--check-o4")):
+            with self.subTest(repair_managed=objective):
+                repaired = Path(repair_env["REPAIRED"])
+                repaired.unlink(missing_ok=True)
+                calls.write_text("")
+                result = subprocess.run([command[0], f"--rollout-{objective}", "kagent"],
+                                        env=repair_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(repaired.exists())
+                trace = calls.read_text()
+                self.assertLess(trace.index("get pv "), trace.index("'--scratch-only'"))
+                self.assertLess(trace.index("'--scratch-only'"), trace.rindex("'--check-scratch'"))
+                if objective == "o4":
+                    self.assertLess(trace.rindex("'--check-scratch'"), trace.index("'--check-o4'"))
+                self.assertLess(trace.rindex(f"'{check}'"), trace.index("patch deployment"))
 
         if real_kubectl := shutil.which("kubectl"):
             applied, dry_run = base / "applied", base / "storage-dry-run"
@@ -2687,22 +2691,24 @@ class JourneysTest(unittest.TestCase):
                                      capture_output=True, text=True, timeout=5)
             volume, claim = json.loads(storage.stdout)["items"]
             pending = dict(claim, status={"phase": "Pending"})
-            for state, objects in (("absent", [volume, claim]), ("Pending", [volume])):
-                with self.subTest(managed_o4_claim=state):
-                    calls.write_text("")
-                    result = subprocess.run(rollout_o4, env=dict(
-                        repair_env, BOOTSTRAP_STATE=state, PENDING_CLAIM=json.dumps(pending),
-                        APPLIED=str(applied), STORAGE_DRY_RUN=str(dry_run), REAL_KUBECTL=real_kubectl,
-                    ), capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(json.loads(applied.read_text())["items"], objects)
-                    self.assertEqual(applied.read_text(), dry_run.read_text())
-                    trace = calls.read_text()
-                    self.assertLess(trace.index("apply --dry-run"), trace.index("'--scratch-only'"))
-                    self.assertLess(trace.index("'--scratch-only'"), trace.index("apply -f"))
-                    self.assertLess(trace.index("wait --for"), trace.index("'--check-o4'"))
-                    self.assertLess(trace.index("'--check-o4'"), trace.index("patch deployment"))
-                    applied.unlink()
+            for objective, check in (("o1", "--check-scratch"), ("o4", "--check-o4")):
+                for state, objects in (("absent", [volume, claim]), ("Pending", [volume])):
+                    with self.subTest(managed=objective, claim=state):
+                        calls.write_text("")
+                        Path(repair_env["REPAIRED"]).unlink(missing_ok=True)
+                        result = subprocess.run([command[0], f"--rollout-{objective}", "kagent"], env=dict(
+                            repair_env, BOOTSTRAP_STATE=state, PENDING_CLAIM=json.dumps(pending),
+                            APPLIED=str(applied), STORAGE_DRY_RUN=str(dry_run), REAL_KUBECTL=real_kubectl,
+                        ), capture_output=True, text=True, timeout=5)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(json.loads(applied.read_text())["items"], objects)
+                        self.assertEqual(applied.read_text(), dry_run.read_text())
+                        trace = calls.read_text()
+                        self.assertLess(trace.index("apply --dry-run"), trace.index("'--scratch-only'"))
+                        self.assertLess(trace.index("'--scratch-only'"), trace.index("apply -f"))
+                        self.assertLess(trace.index("wait --for"), trace.index(f"'{check}'"))
+                        self.assertLess(trace.index(f"'{check}'"), trace.index("patch deployment"))
+                        applied.unlink()
 
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):

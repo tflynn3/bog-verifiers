@@ -395,8 +395,10 @@ if "$provision"; then
 fi
 
 repair_scratch=false
-if "$rollout" && [ "$managed" = o4 ] && [ "$failed" -eq 0 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
-    ensure_workload_claim o4 "$namespace" || exit 2
+if "$rollout" && [ "$failed" -eq 0 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+    case "$managed" in
+        o1|o4) ensure_workload_claim "$managed" "$namespace" || exit 2 ;;
+    esac
 fi
 if ! "$manifest" && ! {
     claim=$(kube -n "$namespace" get pvc bog-84-workload -o json) &&
