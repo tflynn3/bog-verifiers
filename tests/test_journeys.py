@@ -1697,12 +1697,16 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
         self.assertIn("cpuRequest=100m cpuLimit=1", failed.stderr)
         self.assertIn("O2/J3 requires the density bundle at /fixtures/density", failed.stderr)
-        # The retry mounts scratch alone at /bog-workload. Redirect paths
-        # from a prior full-claim layout to the same fixtures' new mounts.
-        full_claim_params = {"BOG84_CLICKHOUSE": "/bog-workload/tools/clickhouse",
-                             "BOG84_DENSITY": "/bog-workload/density"}
+        # A source worker's paths do not exist in the destination container.
+        source_root = "/srv/relocated-bog-workload"
+        source_params = {"BOG84_WORKLOAD_ROOT": source_root,
+                         "BOG84_CLICKHOUSE": f"{source_root}/tools/clickhouse",
+                         "BOG84_DENSITY": f"{source_root}/density"}
+        next(item for item in container["env"] if item["name"] == "KSLIP_PARAM_BOG84_WORKDIR")["value"] = (
+            f"{source_root}/scratch"
+        )
         container["env"].extend({"name": f"KSLIP_PARAM_{name}", "value": value}
-                                for name, value in full_claim_params.items())
+                                for name, value in source_params.items())
         source.write_text(json.dumps(manifest))
         proc = subprocess.run(
             [checker, "--prepare-o2", str(source)], check=True, capture_output=True, text=True, timeout=5,
@@ -1800,9 +1804,8 @@ class JourneysTest(unittest.TestCase):
         # Recover from the retained WorkflowRun after the source Job is collected.
         params = {name.removeprefix("KSLIP_PARAM_"): value for name, value in inputs.items()}
         params["repository"] = params.pop("REPOSITORY")
-        params["bog84_workdir"] = "/srv/bog-84-workload/scratch"
-        params.update(BOG84_CLICKHOUSE="/srv/bog-84-workload/tools/clickhouse",
-                      BOG84_DENSITY="/srv/bog-84-workload/density")
+        params["bog84_workdir"] = f"{source_root}/scratch"
+        params.update(source_params)
         attempts = [{"outcome": "InfrastructureError"}]
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o2", "verify": {
@@ -2079,14 +2082,14 @@ class JourneysTest(unittest.TestCase):
         # stopping at each workload's setup boundary.
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
-        effective_env = {name: value for name, value in recovered_env.items()
+        effective_env = {name: value for name, value in portable_inputs.items()
                          if not name.startswith("SLIPWAY_")}
         old_limit = int(container["resources"]["limits"]["cpu"])
-        cpu_limit = int(recovered_verify["resources"]["limits"]["cpu"])
+        cpu_limit = int(portable_verify["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
                                          (str(cpu_limit * 100000), cpu_limit)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=effective_env)
-        density_mount, = (mount for mount in recovered_verify["volumeMounts"]
+        density_mount, = (mount for mount in portable_verify["volumeMounts"]
                           if mount["mountPath"] == "/fixtures/density")
         self.check_bog84_density_launch(job_env=effective_env, bundle_subpath=density_mount["subPath"],
                                         provision=True)

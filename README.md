@@ -342,6 +342,9 @@ factory adapter and direct verifier entrypoint resolve the same inputs.
 When a retained run specifies `/bog-workload/tools/clickhouse` or
 `/bog-workload/density` from the full-claim layout, the retry maps those
 inputs to the read-only comparator and density mounts on the same claim.
+A retained run that specifies `BOG84_WORKLOAD_ROOT` can also use its
+`tools/clickhouse` and `density` children. The retry maps those source worker
+paths to the destination claim's corresponding mounts.
 After submitting the O2 retry, use `--runtime-o2 NAMESPACE JOB` to check
 the running verifier and its placement on the qualified worker. The checker
 first compares the live Pod's CPU resources, mounts, selected journeys and

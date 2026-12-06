@@ -505,6 +505,10 @@ if [ -n "$prepare" ]; then
                                .name != ("SLIPWAY_PARAM_" + $key))) +
                 [{name: ("KSLIP_PARAM_" + $key), value: $value},
                  {name: ("SLIPWAY_PARAM_" + $key), value: $value}]);
+        def source_workload_root($env):
+            [param($env; "BOG84_WORKLOAD_ROOT"), $env.BOG84_WORKLOAD_ROOT]
+            | map(select(type == "string") | sub("/+$"; "") | select(startswith("/")))
+            | first // "/srv/bog-84-workload";
         del(.status, .spec.selector, .spec.manualSelector, .spec.suspend) |
         # Let the scheduler place the retry on the destination workload node.
         del(.spec.template.spec.nodeName) |
@@ -546,8 +550,10 @@ if [ -n "$prepare" ]; then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |
+                 source_workload_root($env) as $source_root |
                  if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
                     ($scratch == "" or $scratch == "/srv/bog-84-workload" or
+                     $scratch == $source_root or $scratch == ($source_root + "/scratch") or
                      ($scratch | startswith("/bog-workload/") or startswith("/srv/bog-84-workload/"))) then
                      # The worker check qualifies the claim root, not stale child paths.
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
@@ -563,16 +569,19 @@ if [ -n "$prepare" ]; then
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |
                  param($env; "BOG84_DENSITY") as $density |
+                 source_workload_root($env) as $source_root |
                  if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
                     ($tool == "" or $tool == "/bog-tools/clickhouse" or
                      $tool == "/bog-workload/tools/clickhouse" or
-                     $tool == "/srv/bog-84-workload/tools/clickhouse") then
+                     $tool == "/srv/bog-84-workload/tools/clickhouse" or
+                     ($prepare == "o2" and $tool == ($source_root + "/tools/clickhouse"))) then
                      mount("/bog-tools"; "tools") |
                      set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) and
                     ($density == "" or $density == "/fixtures/density" or
-                     $density == "/bog-workload/density" or $density == "/srv/bog-84-workload/density") then
+                     $density == "/bog-workload/density" or $density == "/srv/bog-84-workload/density" or
+                     $density == ($source_root + "/density")) then
                      mount("/fixtures/density"; "density") |
                      set_param($env; "BOG84_DENSITY"; "/fixtures/density")
                  else . end)
@@ -585,7 +594,10 @@ if [ -n "$prepare" ]; then
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) then
                      set_param_aliases("BOG84_DENSITY"; param($env; "BOG84_DENSITY"))
-                 else . end)
+                 else . end |
+                 # The source host path is only a hint for rebinding inputs.
+                 .env |= map(select(.name != "BOG84_WORKLOAD_ROOT" and
+                     .name != "KSLIP_PARAM_BOG84_WORKLOAD_ROOT" and .name != "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT")))
         else . end |
         if $prepare == "o1" or $prepare == "o2" or $prepare == "o4" then
             # Reproduce the aliases from the factory entrypoint in a standalone Job.
