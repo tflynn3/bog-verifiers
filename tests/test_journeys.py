@@ -2508,6 +2508,24 @@ class JourneysTest(unittest.TestCase):
                     fallback=fallback,
                 )
 
+    def test_bog84_o1_j3_uses_ext4_tmpdir_after_stale_workdir(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE], managed_tmpdir="TMPDIR",
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(Path(self.tmp.name) / "retired-worker")},
+        )
+
+    def test_bog84_o1_j3_rejects_overlay_tmpdir_after_stale_workdir(self):
+        root = Path(self.tmp.name).resolve()
+        tmpdir = root / "overlay"
+        tmpdir.mkdir()
+        self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE], {
+            "KSLIP_PARAM_MODE": "journeys",
+            "KSLIP_PARAM_BOG84_WORKDIR": str(root / "retired-worker"),
+            "TMPDIR": str(tmpdir),
+        }, expected_overlay=tmpdir)
+
     def test_bog84_o1_j3_reaches_intake_with_custom_worker_scratch(self):
         self.check_bog84_workload_setup(
             (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], worker_layout=True,

@@ -260,7 +260,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
     # A claim bind can still identify the qualified scratch when a retained
     # workdir points outside every currently configured workload root.
     roots.extend(bog84_mounted_workload(os.environ, "scratch"))
-    if override is None or controller_workdir:
+    if override is None or controller_workdir or not os.path.lexists(override):
+        # A retained override from another worker can disappear even when
+        # the destination supplies qualified scratch through its temp paths.
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                      if os.environ.get(name))
