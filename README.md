@@ -254,6 +254,12 @@ namespace with `infrastructure/check_bog84_o4_job.sh --storage-o4 NAMESPACE`,
 and bind them there. Make the pinned verifier image available on the worker.
 Recheck the scratch and comparator as UID 65532 with
 `sudo infrastructure/provision_bog84_o4.sh --check-o4` before retrying.
+If the qualified Linux worker is registered under another hostname, use
+`BOG84_WORKLOAD_NODE` when preparing and checking the worker, rendering its
+local storage, and preparing and checking the Job. Keep the O4/J1 verifier
+parameter `BOG84_HOST` at its default of `bog-linux-01`. Set
+`BOG84_WORKLOAD_ROOT` consistently if the worker's ext4 volume is mounted at a
+different path.
 
 For a managed run, roll out the
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
@@ -297,7 +303,7 @@ The server-side dry runs check the admitted Job and Pod for the workload
 mount, four-CPU allocation and verifier identity before any workload starts.
 Run `infrastructure/check_bog84_o4_job.sh --runtime-o4 NAMESPACE JOB` for a
 standalone retry. It checks that the live Pod is bound to the node with the
-`bog-linux-01` hostname label, then probes effective CPU quota, affinity,
+configured hostname label, then probes effective CPU quota, affinity,
 scratch filesystem, and tools inside the verifier container.
 The patched controller sets `TMPDIR=/bog-workload` and defaults both
 `BOG84_WORKDIR` and `artifact_dir` to that mount for either O4 journey.

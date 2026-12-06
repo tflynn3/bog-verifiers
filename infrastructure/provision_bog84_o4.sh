@@ -9,10 +9,10 @@ fail() {
 
 [ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o4|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
-worker=${BOG84_O2_NODE:-bog-linux-01}
-if [ "$worker" != bog-linux-01 ] && [ "$1" = --check-o4 ]; then
-    fail "O4 requires bog-linux-01"
-fi
+case "$1" in
+    --check-o4) worker=${BOG84_WORKLOAD_NODE:-bog-linux-01} ;;
+    *) worker=${BOG84_O2_NODE:-${BOG84_WORKLOAD_NODE:-bog-linux-01}} ;;
+esac
 [ "$(hostname -s)" = "$worker" ] || fail "expected $worker"
 root=${BOG84_WORKLOAD_ROOT:-/srv/bog-84-workload}
 case "$root" in

@@ -546,6 +546,9 @@ qualified_job() {
     $env.BOG84_O4_WORKLOAD == "/bog-workload" and
     (if o4_selected($ids) then
         pinned_inputs($verify; $env) and
+        (if ($ids | index("bog/8.4/O4/J1")) then
+            $host == "" or $host == "bog-linux-01"
+         else true end) and
         param($env; "ARTIFACT_DIR") == "/bog-workload" and
         $env.TMPDIR == "/bog-workload" and
         (if $prepare == "o4" then matching_verifier_aliases($env) else true end)
@@ -589,6 +592,12 @@ if ! qualified_job "$job_spec"; then
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
     ' >/dev/null; then
         echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir and TMPDIR set to /bog-workload. Standalone retries require matching verifier aliases." >&2
+        printf '%s\n' "$job_spec" | jq -r "$journey_params"'
+            .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
+            param($env; "BOG84_HOST") as $host |
+            select((journeys($env) | index("bog/8.4/O4/J1")) and $host != "" and $host != "bog-linux-01") |
+            "O4/J1 requires BOG84_HOST=bog-linux-01; configure the Kubernetes hostname label with BOG84_WORKLOAD_NODE."
+        ' >&2
     fi
     printf '%s\n' "$job_spec" | jq -r "$journey_params"'
         .spec.template.spec as $pod |

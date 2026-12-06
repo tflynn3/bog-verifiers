@@ -629,7 +629,8 @@ class JourneysTest(unittest.TestCase):
         repository = "https://git.example/bog.git"
         mirror = "benchmarks.example/verifier@sha256:" + "a" * 64
         portable_env = dict(kube_env, BOG84_RETRY_NAMESPACE="benchmarks",
-                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror)
+                            BOG84_RETRY_REPOSITORY=repository, BOG84_RETRY_IMAGE=mirror,
+                            BOG84_WORKLOAD_NODE="benchmark-worker", BOG84_WORKLOAD_ROOT="/data/bog-84")
         portable = subprocess.run([*live_command, "o4-old"], env=portable_env, check=True,
                                   capture_output=True, text=True, timeout=5)
         retry = json.loads(portable.stdout)
@@ -654,11 +655,15 @@ class JourneysTest(unittest.TestCase):
         admitted_job.write_text(json.dumps(retry))
         destination_volume = self.bog84_local_volume()
         destination_volume["spec"]["claimRef"]["namespace"] = "benchmarks"
+        destination_volume["spec"]["local"]["path"] = "/data/bog-84"
+        affinity = destination_volume["spec"]["nodeAffinity"]["required"]
+        affinity["nodeSelectorTerms"][0]["matchExpressions"][0]["values"] = ["benchmark-worker"]
         preflight = [checker, "--preflight-o4", "benchmarks", str(retry_file)]
         destination_env = dict(portable_env, WORKLOAD_PV=json.dumps(destination_volume),
                                RETRY_FILE=str(retry_file), ADMITTED_JOB=str(admitted_job),
                                ADMITTED_POD=str(admitted_pod), POD_REQUEST=str(pod_request))
         pod_spec = retry["spec"]["template"]["spec"]
+        self.assertEqual(pod_spec["nodeSelector"]["kubernetes.io/hostname"], "benchmark-worker")
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
@@ -674,6 +679,7 @@ class JourneysTest(unittest.TestCase):
                                  check=True, capture_output=True, text=True, timeout=5)
         volume, claim = json.loads(storage.stdout)["items"]
         self.assertEqual(volume["spec"]["claimRef"], {"namespace": "benchmarks", "name": "bog-84-workload"})
+        self.assertEqual(volume["spec"]["local"], {"path": "/data/bog-84"})
         self.assertEqual(volume["spec"]["nodeAffinity"], destination_volume["spec"]["nodeAffinity"])
         self.assertEqual(claim["metadata"]["namespace"], "benchmarks")
         self.assertEqual(claim["spec"]["volumeName"], volume["metadata"]["name"])
@@ -779,6 +785,13 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn(f"{selected.removeprefix('bog/8.4/')} workspace override /tmp/overlay "
                               "must point to a writable ext4 mount", blocked.stderr)
+
+        params = dict(inputs, KSLIP_PARAM_BOG84_HOST="benchmark-worker")
+        verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
+        source.write_text(json.dumps(job))
+        blocked = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("O4/J1 requires BOG84_HOST=bog-linux-01", blocked.stderr)
 
         for selected, custom_tool, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
@@ -1990,7 +2003,7 @@ class JourneysTest(unittest.TestCase):
         base.chmod(0o755)
         commands = {
             "id": "echo 0",
-            "hostname": "echo bog-linux-01",
+            "hostname": 'echo "${TEST_HOSTNAME:-bog-linux-01}"',
             "findmnt": 'echo "${TEST_FILESYSTEM:-ext4}"',
             "setpriv": '[ "$1 $2 $3 $4" = "--reuid=65532 --regid=65532 --clear-groups --no-new-privs" ] || exit 3\n'
                        'shift 4\nexec "$@"',
@@ -2018,6 +2031,15 @@ class JourneysTest(unittest.TestCase):
         clickhouse = tools / "clickhouse"
         clickhouse.write_text('#!/bin/sh\n[ "$*" = "local --version" ] || exit 3\necho 26.12.1.1370\n')
         clickhouse.chmod(0o755)
+        o4_command = [*command[:2], "--check-o4"]
+        o4_worker = dict(env, BOG84_WORKLOAD_NODE="benchmark-worker", TEST_HOSTNAME="benchmark-worker")
+        o4_ready = subprocess.run(o4_command, cwd=base, env=o4_worker, capture_output=True, text=True, timeout=5)
+        self.assertEqual(o4_ready.returncode, 0, o4_ready.stdout + o4_ready.stderr)
+        self.assertIn("Verified worker inputs for --check-o4 as UID 65532", o4_ready.stdout)
+        wrong_worker = subprocess.run(o4_command, cwd=base, env=dict(o4_worker, TEST_HOSTNAME="other-worker"),
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual(wrong_worker.returncode, 2, wrong_worker.stdout + wrong_worker.stderr)
+        self.assertIn("expected benchmark-worker", wrong_worker.stderr)
         raw_only = subprocess.run([*command[:2], "--check-o2-j2"], cwd=base, env=env,
                                   capture_output=True, text=True, timeout=5)
         self.assertEqual(raw_only.returncode, 0, raw_only.stdout + raw_only.stderr)
