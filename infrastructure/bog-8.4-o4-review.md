@@ -144,3 +144,11 @@ When qualified ext4 scratch is available, the O4 entrypoint can stage the
 checkout and build there using the configured `BOG84_WORKDIR` parameter,
 the workload mount, or `TMPDIR`. A native Linux smoke test exercised both
 frozen entrypoints through CPU qualification into workload setup on ext4.
+
+On 2026-12-06, `bog-journeys-check-o4-9d42d2b0-d03c70-5231` recorded two
+infrastructure errors. The active context still runs stock kslip v0.3.1 and
+contains only `slipway-e2e-control-plane`. The recovered retry manifest
+requests four CPUs, mounts `bog-84-workload` scratch and ClickHouse, and
+retains the verifier digest and Bog revision. Destination preflight returned
+exit 2 because the context has neither the qualified worker nor the bound
+claim. The standalone retry needs a qualified destination.

@@ -68,6 +68,25 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    def test_bog84_managed_o4_without_ext4_reports_both_journeys_before_build(self):
+        work = Path(self.tmp.name).resolve()
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        env = {"KSLIP_RUN_UID": "stock-job", "SLIPWAY_PARAM_JOURNEYS": ",".join(ids)}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", work / "unmounted"), \
+             patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
+             patch.object(verify, "build") as build, patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(journeys.main(work, work, "a" * 40, verify), 2)
+        build.assert_not_called()
+        report = json.loads((work / "artifacts" / "result.json").read_text())
+        self.assertEqual(report["status"], "infra_error")
+        self.assertEqual([(entry["name"], entry["status"]) for entry in report["suites"]],
+                         [(journey_id, "infra_error") for journey_id in ids])
+        for entry in report["suites"]:
+            self.assertIn("bog-84-workload claim", entry["diagnostic"])
+            self.assertIn(f"{work} is overlay", entry["diagnostic"])
+        self.assertFalse((work / "passed").exists())
+
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
             (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],

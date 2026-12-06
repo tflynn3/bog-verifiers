@@ -196,6 +196,21 @@ def bog84_intake_workspace(work=None, *, staging=False):
     raise ValueError("bog-linux-01 requires writable ext4 workspace: " + ", ".join(checked))
 
 
+def bog84_o4_requires_ext4(journey_id):
+    if journey_id == "bog/8.4/O4/J1":
+        return True
+    return journey_id == "bog/8.4/O4/J2" and bool(
+        os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
+        or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
+    )
+
+
+def bog84_workspace_diagnostic(exc, *, require_ext4):
+    kind = "writable ext4" if require_ext4 else "writable"
+    return (f"mount the bog-84-workload claim at {BOG84_WORKLOAD_MOUNT} on bog-linux-01 "
+            f"or set {BOG84_WORKDIR_PARAM} to a {kind} directory; {exc}")
+
+
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     host = os.environ.get(BOG83_HOST_PARAM) or "bog-linux-01"
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
@@ -215,11 +230,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = next((path for path in (BOG84_WORKLOAD_MOUNT, worker_scratch) if path.is_dir()), None)
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
-    managed_o4_search = bog84_o4_search and (
-        os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
-        or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
-    )
-    require_ext4 = bog84_local_intake or managed_o4_search
+    require_ext4 = bog84_local_intake or bog84_o4_requires_ext4(journey_id)
     extra = {"host": host} if observed else {}
     try:
         if require_ext4:
@@ -242,9 +253,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
                            f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                            f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
         elif bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
-            workspace_kind = "writable ext4" if require_ext4 else "writable"
-            diagnostic = (f"mount the bog-84-workload claim at {BOG84_WORKLOAD_MOUNT} on bog-linux-01 "
-                          f"or set {BOG84_WORKDIR_PARAM} to a {workspace_kind} directory; {exc}")
+            diagnostic = bog84_workspace_diagnostic(exc, require_ext4=require_ext4)
         return {"name": journey_id, "status": "infra_error", **extra,
                 "diagnostic": f"harness error: cannot create journey workspace: {diagnostic}"}
     with workspace as tmp:
@@ -422,6 +431,19 @@ def main(source, work, sha, verify):
         return infra("SLIPWAY_PARAM_JOURNEYS lists no journey IDs")
     if malformed:
         return infra("malformed journey IDs: " + ", ".join(malformed))
+    if all(bog84_o4_requires_ext4(journey_id) for journey_id in ids):
+        (work / "stage").write_text("qualify O4 scratch")
+        try:
+            with bog84_intake_workspace(work):
+                pass
+        except (OSError, ValueError) as exc:
+            diagnostic = "harness error: cannot create journey workspace: " + bog84_workspace_diagnostic(
+                exc, require_ext4=True,
+            )
+            result["suites"] = [{"name": journey_id, "status": "infra_error", "diagnostic": diagnostic}
+                                for journey_id in ids]
+            _, reason = summarize(result["suites"])
+            return infra(reason)
     (work / "stage").write_text("build")
     try:
         binary = verify.build(source, work, evidence / "build.log", sha=sha)
