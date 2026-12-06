@@ -2,11 +2,16 @@
 # Provision or check Bog 8.4 verifier Jobs and prepare qualified retries.
 set -eu
 
-if [ "${1:-}" = --retry-o2-run ] || [ "${1:-}" = --retry-o4-run ]; then
+case "${1:-}" in
+--retry-o1-run|--retry-o2-run|--retry-o4-run)
     objective=${1#--retry-}
     objective=${objective%-run}
     if [ "$#" -ne 5 ]; then
         echo "usage: $0 $1 SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
+        exit 2
+    fi
+    if [ "$objective" = o1 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        echo 'Set BOG84_RETRY_WORKER_SSH to verify O1/J3 ext4 scratch as UID 65532 before submission' >&2
         exit 2
     fi
     if [ "$objective" = o2 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
@@ -24,7 +29,8 @@ if [ "${1:-}" = --retry-o2-run ] || [ "${1:-}" = --retry-o4-run ]; then
     "$0" "--preflight-$objective" "$5" "$manifest_file" >&2 || exit 2
     kubectl --request-timeout=10s -n "$5" create -f "$manifest_file" -o name || exit 2
     exit 0
-fi
+    ;;
+esac
 
 runtime=false
 runtime_retry=
@@ -446,7 +452,7 @@ if [ -n "$prepare" ]; then
         patched=$(kubectl patch --local --type=strategic -f "$job" \
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
-    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" \
+    job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" --arg workflow_step "$workflow_step" \
         --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" --arg worker "$worker" \
         --arg retry_image "$retry_image" "$journey_params"'
         def clean_labels:
@@ -496,7 +502,7 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o4" then
+        if $prepare == "o4" or ($prepare == "o1" and $workflow_step != "") then
             # Worker preflight qualifies the scratch root on the claim. A retained
             # path under that mount may still be absent or unwritable.
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
@@ -738,15 +744,17 @@ if [ -n "$retry_preflight" ]; then
         echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys and pinned benchmark inputs, UID/GID 65532 and four-CPU benchmark provisioning" >&2
         exit 2
     fi
-    if { [ "$retry_preflight" = o2 ] || [ "$retry_preflight" = o4 ]; } &&
-       [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+    if [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
         # A Bound claim and admitted mounts do not prove that the host path
         # exists on ext4 or is writable by the verifier's numeric identity.
         check=$(printf '%s\n' "$effective_job" | jq -er --arg retry "$retry_preflight" "$journey_params"'
             .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
             journeys($env) as $ids |
             (param($env; "BOG84_CLICKHOUSE") == "/bog-tools/clickhouse") as $bundled_tool |
-            if $retry == "o4" then
+            if $retry == "o1" then
+                if param($env; "BOG84_WORKDIR") == "/bog-workload" then "--check-scratch"
+                else error("O1 worker scratch check requires BOG84_WORKDIR=/bog-workload") end
+            elif $retry == "o4" then
                 if ($ids | index("bog/8.4/O4/J2")) != null and $bundled_tool then "--check-o4"
                 else "--check-scratch" end
             else

@@ -114,10 +114,24 @@ infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
 
 If Kubernetes has already collected the failed Job, prepare the retry from the
 retained WorkflowRun's O1 step. This uses the recorded verifier image digest and
-the step's pinned repository inputs.
+the step's pinned repository inputs. The retained-run retry sets the workspace
+to the claim's mounted scratch root, `/bog-workload`, even if the failed step
+specified a stale workspace.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1-run kagent FAILED_WORKFLOWRUN o1 > retry.json
+```
+
+To submit directly from a retained run, use the source Kubernetes context and
+set `BOG84_RETRY_KUBECONFIG` for the qualified destination if needed. Set
+`BOG84_RETRY_WORKER_SSH` to the destination worker's SSH login with access to
+`sudo -n` for the scratch check. The command verifies the claim and Job and
+Pod admission, then checks ext4 and private directory creation as UID 65532
+on the worker before submitting.
+
+```sh
+BOG84_RETRY_WORKER_SSH=ops@benchmark-worker \
+  infrastructure/check_bog84_o4_job.sh --retry-o1-run kagent FAILED_WORKFLOWRUN o1 benchmarks
 ```
 
 If the source cluster lacks the qualified worker, prepare the retry for a

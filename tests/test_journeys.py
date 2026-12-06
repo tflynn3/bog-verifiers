@@ -211,7 +211,10 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
-                "--request-timeout=5s -n kagent get workflowrun -o json -- expired") cat "$WORKFLOW_RUN" ;;
+                "--request-timeout=5s -n kagent get workflowrun -o json -- expired")
+                    [ "${KUBECONFIG:-}" != "${BOG84_RETRY_KUBECONFIG:-destination-config}" ] || exit 98
+                    cat "$WORKFLOW_RUN"
+                    ;;
                 *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" get job bog84-o1-retry-test -o json") cat "$ADMITTED_JOB" ;;
                 *" get pods -l batch.kubernetes.io/controller-uid=admitted-job-uid -o json") cat "$LIVE_PODS" ;;
@@ -220,10 +223,14 @@ class JourneysTest(unittest.TestCase):
                     ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
-                *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
                     cat > "$POD_REQUEST"
                     cat "$ADMITTED_POD"
+                    ;;
+                *" -n benchmarks create --dry-run=server -f "*" -o json") cat "$ADMITTED_JOB" ;;
+                "--request-timeout=10s -n benchmarks create -f "*" -o name")
+                    [ "$KUBECONFIG" = "$BOG84_RETRY_KUBECONFIG" ] || exit 98
+                    cat "$6" > "$SUBMITTED_FILE" && echo job.batch/bog84-o1-retry-test
                     ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
@@ -397,6 +404,54 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-job-uid")
         self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
                                        job_env=target_inputs)
+
+        # A retained run can carry a stale workspace override. Submit only
+        # after checking the replacement scratch directory on the worker.
+        verification["image"] = container["image"]
+        params["bog84_workdir"] = "/tmp/stale-overlay"
+        workflow_file.write_text(json.dumps(workflow))
+        ssh = base / "ssh"
+        ssh.write_text(dedent("""\
+            #!/bin/sh
+            for arg do
+                previous=${last:-}
+                last=$arg
+            done
+            [ "$previous" = ops@benchmark-worker ] || exit 91
+            case "$last" in
+                *"'BOG84_WORKLOAD_NODE=bog-native-worker'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'") ;;
+                *) exit 92 ;;
+            esac
+            grep -q 'UID 65532 cannot create private scratch' || exit 93
+            [ "${WORKER_FILESYSTEM:-ext4}" = ext4 ] || {
+                echo 'worker scratch is on overlay and requires ext4' >&2
+                exit 2
+            }
+            """))
+        ssh.chmod(0o755)
+        submitted_file = base / "o1-submitted.json"
+        submit = [str(check), "--retry-o1-run", "kagent", "expired", "o1", "benchmarks"]
+        submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
+                          KUBECONFIG="source-config", BOG84_RETRY_KUBECONFIG="destination-config")
+        missing_probe = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
+                                       capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing_probe.returncode, missing_probe.stdout), (2, ""))
+        self.assertIn("verify O1/J3 ext4 scratch", missing_probe.stderr)
+        submit_env["BOG84_RETRY_WORKER_SSH"] = "ops@benchmark-worker"
+        overlay = subprocess.run(submit, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((overlay.returncode, overlay.stdout), (2, ""))
+        self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
+        [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(submitted_verify["image"], mirror)
+        submitted_env = {item["name"]: item["value"] for item in submitted_verify["env"]}
+        self.assertEqual(submitted_env, target_inputs)
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env=submitted_env)
+
         # Runtime checks must use the admitted Pod on the qualified node, even when
         # its Kubernetes node name differs from the hostname label.
         live_pods = base / "live-pods.json"
