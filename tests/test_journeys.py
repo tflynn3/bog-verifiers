@@ -973,6 +973,11 @@ class JourneysTest(unittest.TestCase):
         submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
                           BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
                           BOG84_RETRY_WORKER_SSH="ops@benchmark-worker")
+        unchecked = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual((unchecked.returncode, unchecked.stdout), (2, ""))
+        self.assertIn("BOG84_RETRY_WORKER_SSH to verify O4 scratch", unchecked.stderr)
+        self.assertFalse(submitted_file.exists())
         overlay = subprocess.run(submit, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((overlay.returncode, overlay.stdout), (2, ""))
@@ -1666,6 +1671,23 @@ class JourneysTest(unittest.TestCase):
                     else:
                         self.assertIn("O2 rollout could not verify worker inputs", proc.stderr)
 
+        for action, ready, expected in (("rollout-o4", 2, 2), ("rollout-o4", 0, 0),
+                                        ("preflight-o4-managed", 0, 0)):
+            with self.subTest(action=action, probe_status=ready):
+                calls.write_text("")
+                proc = subprocess.run([command[0], "--" + action, "kagent"],
+                                      env=dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test",
+                                               PROBE_STATUS=str(ready)),
+                                      capture_output=True, text=True, timeout=5)
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+                trace = calls.read_text()
+                self.assertIn("'--check-o4'", trace)
+                self.assertLess(trace.index("get pv "), trace.index("worker probe"))
+                if action == "rollout-o4" and not expected:
+                    self.assertLess(trace.index("worker probe"), trace.index("patch deployment"))
+                else:
+                    self.assertNotIn("patch deployment", trace)
+
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
             with self.subTest(deployed_worker=deployed_worker):
@@ -1916,9 +1938,16 @@ class JourneysTest(unittest.TestCase):
             standard_mount=True,
         )
 
+    def test_bog84_o4_reaches_workload_setup_with_provisioned_worker_root(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+        )
+
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
-                                   standard_mount=False, fallback=None):
+                                   standard_mount=False, fallback=None, worker_layout=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -1967,7 +1996,8 @@ class JourneysTest(unittest.TestCase):
                 assert Path(os.environ["TMPDIR"]) == work == Path(tempfile.gettempdir())
                 assert (work / "k8s").is_dir(), "J2 did not create its first raw-search workspace"
                 with patch.object(bench.shutil, "which", side_effect=lambda path: path):
-                    assert bench.tool("clickhouse", "SLIPWAY_PARAM_BOG84_CLICKHOUSE") == "/bog-tools/clickhouse"
+                    assert bench.tool("clickhouse", "SLIPWAY_PARAM_BOG84_CLICKHOUSE") == os.environ.get(
+                        "EXPECTED_CLICKHOUSE", "/bog-tools/clickhouse")
                 raise RuntimeError("O4/J2 reached raw-search comparator setup")
 
             quota = Mock()
@@ -2006,7 +2036,9 @@ class JourneysTest(unittest.TestCase):
         run = subprocess.run
         check_output = subprocess.check_output
         workload = Path(self.tmp.name).resolve() / "workload"
-        workload.mkdir(exist_ok=True)
+        if worker_layout:
+            workload /= "scratch"
+        workload.mkdir(parents=True, exist_ok=True)
         ids = selected_ids or [f"bog/8.4/{suffix}" for suffix in outcomes]
         env = {
             "KSLIP_RUN_UID": "benchmark-job",
@@ -2032,6 +2064,16 @@ class JourneysTest(unittest.TestCase):
         if managed_artifact_dir:
             env.update(BOG84_O4_WORKLOAD="", TMPDIR="", TMP="", TEMP="",
                        SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR=str(workload))
+        if worker_layout:
+            comparator = workload.parent / "tools" / "clickhouse"
+            comparator.parent.mkdir()
+            comparator.touch(mode=0o755)
+            env.update(BOG84_WORKLOAD_ROOT=str(workload.parent), BOG84_O4_WORKLOAD="",
+                       TMPDIR="", TMP="", TEMP="", SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR="",
+                       KSLIP_PARAM_BOG84_CLICKHOUSE="", EXPECTED_CLICKHOUSE=str(comparator))
+        which = shutil.which
+        comparator_lookup = (patch.object(shutil, "which", side_effect=lambda name, **kwargs: (
+            None if name == "clickhouse" else which(name, **kwargs))) if worker_layout else nullcontext())
         for limit, affinity_count in cpu_cases:
             with self.subTest(quota=limit, affinity_count=affinity_count):
                 def start_child(command, **kwargs):
@@ -2046,10 +2088,10 @@ class JourneysTest(unittest.TestCase):
                         return "overlay\n"
                     return check_output(command, **kwargs) if native else "ext4\n"
 
-                filesystem_probe = (nullcontext() if native and not fallback else
+                filesystem_probe = (nullcontext() if native and not (fallback or worker_layout) else
                                     patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
                 fallback_mount = patch.object(journeys, fallback, workload) if fallback else nullcontext()
-                with filesystem_probe, fallback_mount, patch.dict(os.environ, env), \
+                with filesystem_probe, fallback_mount, comparator_lookup, patch.dict(os.environ, env), \
                      patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload if standard_mount else workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \

@@ -14,8 +14,8 @@ case "${1:-}" in
         echo 'Set BOG84_RETRY_WORKER_SSH to verify O1/J3 ext4 scratch as UID 65532 before submission' >&2
         exit 2
     fi
-    if [ "$objective" = o2 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
-        echo 'Set BOG84_RETRY_WORKER_SSH to verify O2 scratch and the selected workload-claim fixtures before submission' >&2
+    if { [ "$objective" = o2 ] || [ "$objective" = o4 ]; } && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        echo "Set BOG84_RETRY_WORKER_SSH to verify O${objective#o} scratch and the selected workload-claim fixtures before submission" >&2
         exit 2
     fi
     manifest_file=$(mktemp) || exit 2
@@ -35,7 +35,7 @@ esac
 runtime=false
 runtime_retry=
 rollout=false
-managed_o2=false
+managed=
 standalone=false
 manifest=false
 prepare=
@@ -82,7 +82,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o2-managed|--rollout|--rollout-o2|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o2|--rollout-o4|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -91,15 +91,17 @@ job=$2
 case "$1" in
     --manifest) manifest=true; standalone=true; namespace=local; job=$2 ;;
     --prepare-o1|--prepare-o2|--prepare-o4) prepare=${1#--prepare-}; manifest=true; standalone=true; namespace=local; job=$2 ;;
-    --rollout|--rollout-o2)
+    --rollout|--rollout-o2|--rollout-o4)
         rollout=true
-        if [ "$1" = --rollout-o2 ]; then managed_o2=true; fi
+        if [ "$1" != --rollout ]; then managed=${1#--rollout-}; fi
         namespace=$2
         job=
         ;;
     --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
-    --preflight-o2-managed) managed_o2=true; namespace=$2; job= ;;
+    --preflight-o2-managed|--preflight-o4-managed)
+        managed=${1#--preflight-}; managed=${managed%-managed}; namespace=$2; job=
+        ;;
 esac
 retry_namespace=
 retry_repository=
@@ -121,8 +123,7 @@ if [ -n "$prepare" ]; then
     retry_image=${BOG84_RETRY_IMAGE:-}
 fi
 failed=0
-selection=${retry_preflight:-${prepare:-${storage:-$runtime_retry}}}
-if "$managed_o2"; then selection=o2; fi
+selection=${managed:-${retry_preflight:-${prepare:-${storage:-$runtime_retry}}}}
 workload_root=${BOG84_WORKLOAD_ROOT:-/srv/bog-84-workload}
 case "$workload_root" in
     */|*//*|*/./*|*/../*|*/.|*/..) echo "BOG84_WORKLOAD_ROOT must be a dedicated absolute directory" >&2; exit 2 ;;
@@ -327,14 +328,15 @@ if ! "$manifest" && [ "$failed" -eq 0 ] && ! {
     failed=1
 fi
 
-if "$managed_o2"; then
+if [ -n "$managed" ]; then
     operation=preflight
     if "$rollout"; then operation=rollout; fi
+    objective_label=O${managed#o}
     if [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
-        echo "Set BOG84_RETRY_WORKER_SSH to verify the worker O2 scratch, ClickHouse and density bundle before $operation" >&2
+        echo "Set BOG84_RETRY_WORKER_SSH to verify the worker $objective_label fixtures before $operation" >&2
         failed=1
-    elif [ "$failed" -eq 0 ] && ! check_worker_inputs --check-o2; then
-        echo "O2 $operation could not verify worker inputs at $workload_root on $worker" >&2
+    elif [ "$failed" -eq 0 ] && ! check_worker_inputs "--check-$managed"; then
+        echo "$objective_label $operation could not verify worker inputs at $workload_root on $worker" >&2
         failed=1
     fi
 fi

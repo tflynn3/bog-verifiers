@@ -173,7 +173,7 @@ def bog84_intake_workspace(work=None):
             roots.append(Path(artifact_dir))
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
-        roots.extend((BOG84_WORKER_SCRATCH, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
+        roots.extend((bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH), BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
     checked = []
     for path in dict.fromkeys(roots):
         try:
@@ -276,8 +276,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
-            if (not value and journey_id == BOG84_RAW_SEARCH
-                    and not shutil.which("clickhouse")):
+            if not value and not shutil.which("clickhouse"):
                 value = shutil.which(str(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE)))
             if value:
                 env = dict(os.environ if env is None else env)

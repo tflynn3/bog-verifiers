@@ -305,9 +305,14 @@ parameter `BOG84_HOST` at its default of `bog-linux-01`. Set
 `BOG84_WORKLOAD_ROOT` consistently if the worker's ext4 volume is mounted at a
 different path.
 
-For a managed run, roll out the
+For a managed run, set `BOG84_KSLIP_IMAGE` to the published
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
-before creating a new Job. For a standalone retry, prepare a fresh manifest
+digest and set `BOG84_RETRY_WORKER_SSH` to the qualified worker's SSH login
+with noninteractive sudo. Run `infrastructure/check_bog84_o4_job.sh --rollout-o4 NAMESPACE`
+against the benchmark cluster before submitting a new WorkflowRun. This checks
+the bound local claim, writable ext4 scratch and ClickHouse before rolling out
+the controller. Use `--preflight-o4-managed NAMESPACE` to recheck the worker
+and deployed controller. For a standalone retry, prepare a fresh manifest
 from the failed Job, retaining its pinned image, commit, and journey selection.
 Run the preflight against the destination cluster before submitting the retry.
 
@@ -347,7 +352,11 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 
 To submit a retained WorkflowRun retry, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks` with the same repository and image overrides. Set `BOG84_RETRY_KUBECONFIG` for the destination cluster. The command reads the failed run from the current context, checks the destination worker and claim, dry-runs both Job and Pod admission, and submits the prepared Job only after those checks pass. It prints the new Job name for evidence collection.
 
-Set `BOG84_RETRY_WORKER_SSH` to the SSH destination for the workload node when it is reachable with `sudo -n`. The O4 preflight then checks the local volume's `scratch` directory for ext4 and tests private directory creation as UID 65532. It also checks the pinned ClickHouse executable when O4/J2 uses the workload claim's comparator. A failed worker probe blocks submission.
+The retained WorkflowRun submission requires `BOG84_RETRY_WORKER_SSH` to reach
+the workload node with `sudo -n`. The worker probe checks the local volume's
+`scratch` directory for ext4 and tests private directory creation as UID 65532.
+It also checks the pinned ClickHouse executable when O4/J2 uses the workload
+claim's comparator.
 
 The server-side dry runs check the admitted Job and Pod for the workload
 mount, four-CPU allocation and verifier identity before any workload starts.
