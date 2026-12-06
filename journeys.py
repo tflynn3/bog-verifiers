@@ -193,9 +193,12 @@ def bog83_ext4_workspace(work=None):
 def bog84_mounted_workload(env, relative):
     """Resolve a provisioned workload input from an ext4 claim's bind mounts."""
     worker_root = bog84_worker_path(env, BOG84_WORKER_SCRATCH).parent
-    # Mountinfo reports paths relative to the backing filesystem. If the
-    # claim's parent is an ext4 mount, its host path prefix is absent.
-    inputs = (worker_root / relative, Path("/") / worker_root.name / relative)
+    # Mountinfo paths can omit any host prefix above the claim when a
+    # dedicated ext4 filesystem is mounted on an ancestor of the claim.
+    # Keep the claim name in each candidate so an unrelated /scratch bind
+    # does not qualify as a workload mount.
+    claim_parts = worker_root.parts[1:]
+    inputs = [Path("/", *claim_parts[start:], relative) for start in range(len(claim_parts))]
     try:
         mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
     except OSError:
@@ -212,6 +215,13 @@ def bog84_mounted_workload(env, relative):
         # below that target using its filesystem-relative path.
         if root == target == Path("/"):
             continue
+        # When the claim itself is a filesystem root, its name survives only
+        # in a named mount target. A scratch-only bind then has root /scratch.
+        if target.name == worker_root.name:
+            if root == Path("/") and (target / relative).exists():
+                yield target / relative
+            elif root == Path("/scratch") and relative == "scratch":
+                yield target
         for input_path in inputs:
             if input_path.is_relative_to(root):
                 candidate = target / input_path.relative_to(root)
@@ -324,13 +334,10 @@ def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
         diagnostic += ("; check the managed Job's worker, claim and four-CPU limit "
                        "with infrastructure/check_bog84_o4_job.sh; recover an unprovisioned "
                        "run with --prepare-o4-run and --preflight-o4 on the benchmark cluster")
-    diagnostic = f"{diagnostic}; {exc}"
     if journey_id == BOG84_INTAKE:
-        diagnostic += ("; run on a qualified worker with four CPUs and the bound ext4 scratch claim. "
-                       "For an unmounted managed Job, use "
-                       "infrastructure/check_bog84_o4_job.sh --prepare-o1-run "
-                       "and --preflight-o1 on the destination cluster")
-    return diagnostic
+        diagnostic += ("; for an unmounted managed Job, use infrastructure/check_bog84_o4_job.sh "
+                       "--prepare-o1-run and --preflight-o1 on a worker with four CPUs and the bound ext4 claim")
+    return f"{diagnostic}; {exc}"
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):

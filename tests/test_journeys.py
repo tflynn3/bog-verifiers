@@ -101,7 +101,7 @@ class JourneysTest(unittest.TestCase):
             if entry["name"] in journeys.BOG84_O4_JOURNEYS:
                 self.assertIn("infrastructure/check_bog84_o4_job.sh", entry["diagnostic"])
             if entry["name"] == journeys.BOG84_INTAKE:
-                self.assertIn("--prepare-o1-run", entry["diagnostic"])
+                self.assertIn("--prepare-o1-run and --preflight-o1", entry["diagnostic"][:journeys.MESSAGE_LIMIT])
         self.assertFalse((work / "passed").exists())
 
     def test_bog84_local_intake_preflight_proceeds_to_frozen_entrypoint_on_ext4(self):
@@ -135,12 +135,46 @@ class JourneysTest(unittest.TestCase):
         mountinfo.write_text(
             "30 22 8:1 / /whole-filesystem rw - ext4 /dev/sda1 rw\n"
             "31 22 8:1 /unrelated/scratch /other rw - ext4 /dev/sda1 rw\n"
+            "34 22 8:1 /scratch /unidentified-scratch rw - ext4 /dev/sda2 rw\n"
             "32 22 0:6 /srv/bog-84-workload/scratch /wrong-fs rw - overlay overlay rw\n"
             r"33 22 8:1 /srv/bog-84-workload/scratch /with\040space rw - ext4 /dev/sda1 rw" "\n"
         )
         with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
             self.assertEqual(list(journeys.bog84_mounted_workload({}, "scratch")),
                              [Path("/with space")])
+
+    def test_bog84_local_intake_uses_claim_below_separate_ext4_ancestor(self):
+        root = Path(self.tmp.name).resolve()
+        mountinfo = root / "mountinfo"
+        target = str(root / "workload").replace(" ", r"\040")
+        mountinfo.write_text(
+            f"31 22 8:1 /qualified/archive-bench/scratch {target} rw - ext4 /dev/sdb1 rw\n"
+        )
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=[journeys.BOG84_INTAKE],
+                job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "/data/qualified/archive-bench",
+                         "KSLIP_PARAM_BOG84_WORKDIR": str(root / "retired"),
+                         "BOG84_O4_WORKLOAD": "", "TMPDIR": ""},
+            )
+
+    def test_bog84_local_intake_uses_relocated_filesystem_root_claim(self):
+        root = Path(self.tmp.name).resolve()
+        mountinfo = root / "mountinfo"
+        target = str(root / "workload").replace(" ", r"\040")
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for full_claim in (False, True):
+            with self.subTest(full_claim=full_claim), patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+                source = "/" if full_claim else "/scratch"
+                mountinfo.write_text(f"31 22 8:1 {source} {target} rw - ext4 /dev/sdb1 rw\n")
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),), native=native,
+                    selected_ids=[journeys.BOG84_INTAKE], worker_layout=full_claim, worker_root_env=None,
+                    job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "/srv/benchmark/workload",
+                             "BOG84_O4_WORKLOAD": "", "TMPDIR": ""},
+                )
 
     def test_bog84_o4_executes_from_remounted_claim_on_separate_srv_filesystem(self):
         root = Path(self.tmp.name).resolve()
