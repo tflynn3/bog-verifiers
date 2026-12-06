@@ -215,9 +215,12 @@ def bog84_mounted_workload(env, relative):
         # below that target using its filesystem-relative path.
         if root == target == Path("/"):
             continue
-        # When the claim itself is a filesystem root, its name survives only
-        # in a named mount target. A scratch-only bind then has root /scratch.
-        if target.name == worker_root.name:
+        # When the claim is a filesystem root, a scratch-only bind has root
+        # /scratch. A kubelet volume-subpaths target carries the volume name
+        # above the container name and mount index instead of at its leaf.
+        named_subpath = (relative == "scratch" and target.name.isdecimal() and
+                         target.parts[-4:-1] == ("volume-subpaths", "bog-84-workload", "verify"))
+        if target.name == worker_root.name or named_subpath:
             if root == Path("/") and (target / relative).exists():
                 yield target / relative
             elif root == Path("/scratch") and relative == "scratch":

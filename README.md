@@ -120,8 +120,11 @@ The verifier uses the same ext4 lookup for checkout and build staging, and
 sets `TMPDIR` and `GOTMPDIR` to its private staging directory when that
 lookup succeeds. If the usual paths fail, the runner also checks ext4 bind
 mounts whose filesystem root identifies the provisioned workload directory
-or its `scratch` subdirectory. This handles claim mounts exposed at a
-different path. An overlay-only Job remains an infrastructure error.
+or its `scratch` subdirectory. It also recognizes a scratch bind at a
+verifier-visible kubelet `volume-subpaths/bog-84-workload/verify/<index>`
+target when the workload claim is the root of its ext4 filesystem. An
+overlay-only Job remains an infrastructure error. A cluster without the
+qualified worker and bound claim needs a retry on a qualified destination.
 
 Managed runs require the patched kslip controller described below to add the
 mount when it creates the Job. For local O1/J3, the controller maps retained

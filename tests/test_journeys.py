@@ -143,6 +143,24 @@ class JourneysTest(unittest.TestCase):
             self.assertEqual(list(journeys.bog84_mounted_workload({}, "scratch")),
                              [Path("/with space")])
 
+    def test_bog84_local_intake_uses_named_kubelet_scratch_subpath(self):
+        root = Path(self.tmp.name).resolve()
+        target = root / "volume-subpaths" / "bog-84-workload" / "verify" / "0"
+        mountinfo = root / "mountinfo"
+        unrelated = root / "volume-subpaths" / "other-volume" / "verify" / "0"
+        mountinfo.write_text(
+            f"31 22 8:1 /scratch {unrelated} rw - ext4 /dev/sda1 rw\n"
+            f"32 22 8:2 /scratch {target} rw - ext4 /dev/sda2 rw\n"
+        )
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.assertEqual(list(journeys.bog84_mounted_workload({}, "scratch")), [target])
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=[journeys.BOG84_INTAKE], default_mount=root / "absent",
+                worker_root_env=None, workload=target, job_env={"BOG84_O4_WORKLOAD": ""},
+            )
+
     def test_bog84_local_intake_uses_claim_below_separate_ext4_ancestor(self):
         root = Path(self.tmp.name).resolve()
         mountinfo = root / "mountinfo"
@@ -2831,7 +2849,8 @@ class JourneysTest(unittest.TestCase):
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
                                    standard_mount=False, fallback=None, worker_layout=False,
-                                   worker_root_env="BOG84_WORKLOAD_ROOT", default_mount=None):
+                                   worker_root_env="BOG84_WORKLOAD_ROOT", default_mount=None,
+                                   workload=None):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -2920,7 +2939,7 @@ class JourneysTest(unittest.TestCase):
                     "O4/J2": "O4/J2 reached raw-search comparator setup"}
         run = subprocess.run
         check_output = subprocess.check_output
-        workload = Path(self.tmp.name).resolve() / "workload"
+        workload = workload or Path(self.tmp.name).resolve() / "workload"
         if worker_layout:
             workload /= "scratch"
         workload.mkdir(parents=True, exist_ok=True)
