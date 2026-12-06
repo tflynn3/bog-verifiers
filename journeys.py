@@ -207,12 +207,17 @@ def bog84_mounted_workload(env, relative):
             continue
         root, target = (Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value))
                         for value in fields[3:5])
-        # A bind mount may expose the claim, one of its inputs, or a parent
-        # directory holding the full claim. Ignore filesystem-root mounts.
-        if root != Path("/"):
-            for input_path in inputs:
-                if input_path.is_relative_to(root):
-                    yield target / input_path.relative_to(root)
+        # A mount may expose the claim, one of its inputs, or the backing
+        # filesystem at a non-root target. In the last case the claim lives
+        # below that target using its filesystem-relative path.
+        if root == target == Path("/"):
+            continue
+        for input_path in inputs:
+            if input_path.is_relative_to(root):
+                candidate = target / input_path.relative_to(root)
+                # A filesystem root alone provides no evidence of a claim.
+                if root != Path("/") or os.access(candidate, os.F_OK):
+                    yield candidate
 
 
 def bog84_intake_workspace(work=None, *, staging=False):

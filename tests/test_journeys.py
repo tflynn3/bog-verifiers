@@ -2645,6 +2645,22 @@ class JourneysTest(unittest.TestCase):
                          "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
             )
 
+    def test_bog84_o4_launches_from_a_relocated_filesystem_root(self):
+        base = Path(self.tmp.name).resolve()
+        mountinfo = base / "mountinfo"
+        mountinfo.write_text(f"31 22 8:1 / {base} rw - ext4 /dev/sda1 rw\n")
+        missing = base / "missing-controller-mount"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                worker_layout=True, worker_root_env=None, default_mount=missing,
+                job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "/srv/workload",
+                         "KSLIP_PARAM_BOG84_WORKDIR": str(missing),
+                         "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+            )
+
     def test_bog84_o4_recovers_stale_workdir_below_workload_root(self):
         root = Path(self.tmp.name).resolve() / "workload"
         stale = root / "retired-scratch"
