@@ -153,6 +153,23 @@ class JourneysTest(unittest.TestCase):
             "KSLIP_PARAM_BOG84_WORKDIR": str(mount / "old-scratch"),
         }, expected_overlay=mount)
 
+    def test_bog84_local_intake_uses_claim_instead_of_retained_native_path(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        worker_scratch = Path(self.tmp.name).resolve() / "unmounted-worker" / "scratch"
+        env = {"KSLIP_PARAM_BOG84_WORKDIR": str(worker_scratch),
+               "BOG84_O4_WORKLOAD": "", "BOG84_WORKLOAD_ROOT": "",
+               "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": ""}
+        with patch.object(journeys, "BOG84_WORKER_SCRATCH", worker_scratch):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=[journeys.BOG84_INTAKE], standard_mount=True, job_env=env,
+            )
+            overlay_mount = Path(self.tmp.name).resolve() / "unmounted"
+            overlay_mount.mkdir()
+            self.check_bog84_overlay_preflight(
+                [journeys.BOG84_INTAKE], env, expected_overlay=overlay_mount,
+            )
+
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
             (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],

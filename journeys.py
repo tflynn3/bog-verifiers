@@ -200,7 +200,12 @@ def bog84_intake_workspace(work=None, *, staging=False):
         override == BOG84_WORKLOAD_MOUNT or BOG84_WORKLOAD_MOUNT in override.parents
     )
     mounts = (override,) if override is not None else ()
-    if (override is None or controller_workdir or
+    # A retained Job may name the native worker workspace even after the
+    # scratch subdirectory has been exposed through the Pod's claim mount.
+    native_workdir = override is not None and (
+        override == BOG84_WORKER_SCRATCH.parent or BOG84_WORKER_SCRATCH.parent in override.parents
+    )
+    if (override is None or controller_workdir or native_workdir or
             any(override == mount or mount in override.parents for mount in workload_mounts)):
         # A retained claim path can disappear when the claim is remounted.
         # Try the known claim layouts before temporary storage.
