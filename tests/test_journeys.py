@@ -1378,7 +1378,9 @@ class JourneysTest(unittest.TestCase):
                     [ "${KUBECONFIG:-}" != destination-config ] || exit 97
                     cat "$WORKFLOW_RUN"
                     ;;
-                *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"workload-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get nodes "*)
+                    case " $* " in *" kubernetes.io/hostname=benchmark-worker "*) ;; *) exit 95 ;; esac
+                    printf '%s' '{"items":[{"metadata":{"name":"workload-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" -n benchmarks get pvc "*--ignore-not-found*)
                     [ "${KUBECONFIG:-}" = destination-config ] || exit 96
                     if [ -n "${INITIAL_CLAIM_STATE:-}" ] && [ ! -e "$STORAGE_APPLIED" ]; then
@@ -1504,7 +1506,7 @@ class JourneysTest(unittest.TestCase):
             done
             [ "$previous" = ops@benchmark-worker ] || exit 91
             case "$last" in
-                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*) ;;
+                *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_O2_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*) ;;
                 *) exit 92 ;;
             esac
             grep -q 'UID 65532 cannot create private scratch' || exit 93
@@ -1813,7 +1815,9 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
                 self.assertEqual(json.loads(storage_applied.read_text())["items"], expected)
                 self.assertEqual(storage_applied.read_text(), storage_admission.read_text())
-                [verifier] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+                submitted_pod = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]
+                self.assertEqual(submitted_pod["nodeSelector"]["kubernetes.io/hostname"], "benchmark-worker")
+                [verifier] = submitted_pod["containers"]
                 self.check_bog84_workload_setup(
                     (("400000", 4),), selected_ids=ids,
                     job_env={entry["name"]: entry["value"] for entry in verifier["env"]},

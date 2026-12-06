@@ -487,8 +487,10 @@ the current context, checks the destination worker and claim, dry-runs Job
 and Pod admission, then submits and prints the new Job name.
 
 Both retry commands require `BOG84_RETRY_WORKER_SSH` to reach
-the workload node with `sudo -n`. If the destination claim is absent or its
-matching static claim is Pending, the retry prepares scratch and binds the
+the physical `bog-linux-01` worker with `sudo -n`. If Kubernetes uses a
+different hostname label for that worker, set `BOG84_WORKLOAD_NODE` to the
+label for Job placement and volume affinity. If the destination claim is
+absent or its matching static claim is Pending, the retry prepares scratch and binds the
 local volume. With a Bound claim, it can repair missing or unwritable scratch
 after Job and Pod admission checks. The worker probe checks the local volume's
 `scratch` directory for ext4 and tests private directory creation as UID 65532.

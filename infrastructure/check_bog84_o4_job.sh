@@ -273,9 +273,11 @@ kube() {
 check_worker_inputs() {
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || return 2
     probe_host=$worker
-    # O1's physical qualification host stays fixed when Kubernetes uses a
-    # different hostname label for scheduling the Job and binding the claim.
-    if [ "$selection" = o1 ]; then probe_host=bog-linux-01; fi
+    # O1 and O4 qualify the physical benchmark host. The Kubernetes hostname
+    # label is used separately for scheduling and local volume affinity.
+    case "$selection" in
+        o1|o4) probe_host=bog-linux-01 ;;
+    esac
     probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --args '
         ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $host, "BOG84_O2_NODE=" + $host,
          "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--"]
