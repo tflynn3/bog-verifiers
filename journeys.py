@@ -278,14 +278,15 @@ def bog84_intake_workspace(work=None, *, staging=False):
     artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
     if artifact_dir:
         fallback_roots.append(Path(artifact_dir))
-    if override is None or controller_workdir or not os.path.lexists(override):
+    standard_roots = (BOG84_DEFAULT_TMP, BOG84_VAR_TMP)
+    if override is None or controller_workdir or not override.is_dir():
         # A retained override from another worker can disappear even when
         # the destination supplies qualified scratch through its temp paths.
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(fallback_roots)
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
-        roots.extend((worker_scratch, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
+        roots.extend((worker_scratch, *standard_roots))
     else:
         # A native retry can see provisioned scratch directly.
         roots.append(worker_scratch)
@@ -295,7 +296,7 @@ def bog84_intake_workspace(work=None, *, staging=False):
     # that case, while keeping an explicit ext4 directory subject to its own
     # write check.
     candidates = dict.fromkeys(roots, False)
-    for path in fallback_roots:
+    for path in (*fallback_roots, *standard_roots):
         candidates.setdefault(path, True)
     override_on_non_ext4 = False
     for path, requires_non_ext4_override in candidates.items():

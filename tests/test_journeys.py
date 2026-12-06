@@ -3037,6 +3037,26 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": str(stale)},
         )
 
+    def test_bog84_o4_reaches_both_journeys_from_standard_ext4_scratch_after_stale_override(self):
+        root = Path(self.tmp.name).resolve()
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        unqualified = Path("/dev/shm") if native else root / "overlay"
+        if not native:
+            unqualified.mkdir()
+        dangling = root / "dangling"
+        dangling.symlink_to(root / "retired-worker", target_is_directory=True)
+        for override in (unqualified, dangling):
+            with self.subTest(override=override):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),),
+                    native=native, selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                    fallback="BOG84_VAR_TMP", job_env={
+                        "BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": str(override),
+                        "TMPDIR": str(unqualified), "GOTMPDIR": "", "TMP": "", "TEMP": "",
+                        "SLIPWAY_PARAM_ARTIFACT_DIR": "", "KSLIP_PARAM_ARTIFACT_DIR": "",
+                    },
+                )
+
     def test_bog84_o4_enters_both_frozen_journeys_from_full_workload_mount(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         for mount_alias in ("BOG84_O4_WORKLOAD", None):
