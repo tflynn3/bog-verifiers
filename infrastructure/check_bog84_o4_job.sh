@@ -547,7 +547,8 @@ if [ -n "$prepare" ]; then
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |
                  if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
-                    ($scratch == "" or ($scratch | startswith("/bog-workload/"))) then
+                    ($scratch == "" or $scratch == "/srv/bog-84-workload" or
+                     ($scratch | startswith("/bog-workload/") or startswith("/srv/bog-84-workload/"))) then
                      # The worker check qualifies the claim root, not stale child paths.
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
                  else set_param_aliases("BOG84_WORKDIR"; $scratch) end)
@@ -564,12 +565,14 @@ if [ -n "$prepare" ]; then
                  param($env; "BOG84_DENSITY") as $density |
                  if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
                     ($tool == "" or $tool == "/bog-tools/clickhouse" or
-                     $tool == "/bog-workload/tools/clickhouse") then
+                     $tool == "/bog-workload/tools/clickhouse" or
+                     ($prepare == "o2" and $tool == "/srv/bog-84-workload/tools/clickhouse")) then
                      mount("/bog-tools"; "tools") |
                      set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) and
-                    ($density == "" or $density == "/fixtures/density" or $density == "/bog-workload/density") then
+                    ($density == "" or $density == "/fixtures/density" or
+                     $density == "/bog-workload/density" or $density == "/srv/bog-84-workload/density") then
                      mount("/fixtures/density"; "density") |
                      set_param($env; "BOG84_DENSITY"; "/fixtures/density")
                  else . end)

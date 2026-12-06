@@ -25,7 +25,7 @@
 +	"strings"
 +	"time"
 
-@@ -423,7 +424,109 @@
+@@ -423,7 +424,108 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -112,9 +112,8 @@
 +		}
 +	}
 +	if path := params["BOG84_WORKDIR"]; o4 || path == "" ||
-+		(localIntake && (strings.HasPrefix(path, "/bog-workload/") ||
-+			path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/"))) ||
-+		((o2Search || density) && path == "/bog-workload/scratch") {
++		((localIntake || o2Search || density) && (strings.HasPrefix(path, "/bog-workload/") ||
++			path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/"))) {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
 +	if (localIntake || o4) && params["ARTIFACT_DIR"] == "" {
@@ -123,13 +122,13 @@
 +	if localIntake || o4 {
 +		container.Env = append(container.Env, corev1.EnvVar{Name: "TMPDIR", Value: "/bog-workload"})
 +	}
-+	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density" || path == "/bog-workload/density") {
++	if path := params["BOG84_DENSITY"]; density && (path == "" || path == "/fixtures/density" || path == "/bog-workload/density" || path == "/srv/bog-84-workload/density") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "density", MountPath: "/fixtures/density", ReadOnly: true,
 +		})
 +		setParam("BOG84_DENSITY", "/fixtures/density")
 +	}
-+	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse") {
++	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse" || (o2Search && path == "/srv/bog-84-workload/tools/clickhouse")) {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -177,7 +176,7 @@
 +		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "/bog-tools/clickhouse", "", "", 4000, 2},
 +		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", "", 4000, 2},
 +		{"uppercase O2 parameters", "bog-blackbox", "journeys", "bog/8.4/O2/J2,bog/8.4/O2/J3", "", "", "", 4000, 3},
-+		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J1, bog/8.4/O2/J2, bog/8.4/O2/J3", "/bog-workload/tools/clickhouse", "/bog-workload/density", "", 4000, 3},
++		{"combined O2", "bog-blackbox", "journeys", "bog/8.4/O2/J1, bog/8.4/O2/J2, bog/8.4/O2/J3", "/srv/bog-84-workload/tools/clickhouse", "/srv/bog-84-workload/density", "", 4000, 3},
 +		{"operator density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/custom/density", "", 4000, 1},
 +		{"operator tool", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/custom/clickhouse", "", "", 4000, 1},
 +		{"other journey", "bog-blackbox", "journeys", "bog/8.4/O4/J20", "", "", "", 1000, 0},
@@ -205,7 +204,7 @@
 +			case "live intake", "raw search", "both":
 +				params["bog84_workdir"], wantArtifacts = "/bog-workload/stale", "/bog-workload"
 +			case "combined O2":
-+				params["bog84_workdir"] = "/bog-workload/scratch"
++				params["bog84_workdir"] = "/srv/bog-84-workload/scratch"
 +			case "operator tool":
 +				params["artifact_dir"] = "/custom/artifacts"
 +				wantArtifacts = "/custom/artifacts"
@@ -277,13 +276,13 @@
 +			}
 +			wantTool := tc.tool
 +			ids := strings.Split(strings.ReplaceAll(tc.ids, " ", ""), ",")
-+			if slices.Contains(ids, "bog/8.4/O2/J3") && (tc.density == "" || tc.density == "/fixtures/density" || tc.density == "/bog-workload/density") {
++			if slices.Contains(ids, "bog/8.4/O2/J3") && (tc.density == "" || tc.density == "/fixtures/density" || tc.density == "/bog-workload/density" || tc.density == "/srv/bog-84-workload/density") {
 +				mount := container.VolumeMounts[1]
 +				if mount.SubPath != "density" || mount.MountPath != "/fixtures/density" || !mount.ReadOnly {
 +					t.Fatalf("incorrect density mount: %+v", mount)
 +				}
 +			}
-+			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && (tc.tool == "" || tc.tool == "/bog-tools/clickhouse" || tc.tool == "/bog-workload/tools/clickhouse") {
++			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && (tc.tool == "" || tc.tool == "/bog-tools/clickhouse" || tc.tool == "/bog-workload/tools/clickhouse" || tc.tool == "/srv/bog-84-workload/tools/clickhouse") {
 +				tool := container.VolumeMounts[len(container.VolumeMounts)-1]
 +				if tool.SubPath != "tools" || tool.MountPath != "/bog-tools" || !tool.ReadOnly {
 +					t.Fatalf("incorrect comparator mount: %+v", tool)
@@ -310,7 +309,7 @@
 +				t.Fatalf("expected workspace %q, got %+v", wantWorkdir, envValues)
 +			}
 +			wantDensity := tc.density
-+			if slices.Contains(ids, "bog/8.4/O2/J3") && (wantDensity == "" || wantDensity == "/bog-workload/density") {
++			if slices.Contains(ids, "bog/8.4/O2/J3") && (wantDensity == "" || wantDensity == "/bog-workload/density" || wantDensity == "/srv/bog-84-workload/density") {
 +				wantDensity = "/fixtures/density"
 +			}
 +			if envValues["KSLIP_PARAM_BOG84_CLICKHOUSE"] != wantTool || envValues["KSLIP_PARAM_BOG84_DENSITY"] != wantDensity {

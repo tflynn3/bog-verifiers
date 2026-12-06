@@ -1591,7 +1591,7 @@ class JourneysTest(unittest.TestCase):
                      "env": [{"name": name, "value": value} for name, value in inputs.items()] + [
                          {"name": "SLIPWAY_PARAM_JOURNEYS", "value": journeys.BOG84_RAW_SEARCH},
                          {"name": "SLIPWAY_PARAM_COMMIT", "value": "0" * 40},
-                         {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload/previous-worker"},
+                         {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/srv/bog-84-workload/scratch"},
                      ],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
@@ -1720,8 +1720,9 @@ class JourneysTest(unittest.TestCase):
         # Recover from the retained WorkflowRun after the source Job is collected.
         params = {name.removeprefix("KSLIP_PARAM_"): value for name, value in inputs.items()}
         params["repository"] = params.pop("REPOSITORY")
-        params["bog84_workdir"] = "/bog-workload/previous-worker"
-        params.update(full_claim_params)
+        params["bog84_workdir"] = "/srv/bog-84-workload/scratch"
+        params.update(BOG84_CLICKHOUSE="/srv/bog-84-workload/tools/clickhouse",
+                      BOG84_DENSITY="/srv/bog-84-workload/density")
         attempts = [{"outcome": "InfrastructureError"}]
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o2", "verify": {
@@ -1994,7 +1995,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("Running verifier Pod must preserve", probe.stderr)
                     self.assertNotIn("reached runtime probe", probe.stdout)
 
-        # Launch the frozen entry points with the submitted retained Job's inputs,
+        # Launch both frozen entry points after rebinding the retained worker inputs,
         # stopping at each workload's setup boundary.
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
