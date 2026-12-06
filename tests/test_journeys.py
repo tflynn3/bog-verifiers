@@ -69,15 +69,22 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
     def test_bog84_managed_o4_without_ext4_reports_both_journeys_before_build(self):
+        self.check_bog84_overlay_preflight(sorted(journeys.BOG84_O4_JOURNEYS))
+
+    def test_bog84_local_intake_without_ext4_reports_infrastructure_before_build(self):
+        self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE])
+
+    def check_bog84_overlay_preflight(self, ids):
         work = Path(self.tmp.name).resolve()
-        ids = sorted(journeys.BOG84_O4_JOURNEYS)
         env = {"KSLIP_RUN_UID": "stock-job", "SLIPWAY_PARAM_JOURNEYS": ",".join(ids)}
         with patch.dict(os.environ, env, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", work / "unmounted"), \
              patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
+             patch.object(journeys.subprocess, "run") as launch, \
              patch.object(verify, "build") as build, patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(journeys.main(work, work, "a" * 40, verify), 2)
         build.assert_not_called()
+        launch.assert_not_called()
         report = json.loads((work / "artifacts" / "result.json").read_text())
         self.assertEqual(report["status"], "infra_error")
         self.assertEqual([(entry["name"], entry["status"]) for entry in report["suites"]],
@@ -86,6 +93,12 @@ class JourneysTest(unittest.TestCase):
             self.assertIn("bog-84-workload claim", entry["diagnostic"])
             self.assertIn(f"{work} is overlay", entry["diagnostic"])
         self.assertFalse((work / "passed").exists())
+
+    def test_bog84_local_intake_preflight_proceeds_to_frozen_entrypoint_on_ext4(self):
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], standard_mount=True,
+            job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
+        )
 
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
@@ -786,18 +799,14 @@ class JourneysTest(unittest.TestCase):
                 manifest.write_text(json.dumps(failed_job))
                 override = subprocess.run([str(check), "--prepare-o1", str(manifest)],
                                           capture_output=True, text=True, timeout=5)
-                if workdir in ("/bog-workload", "/bog-workload/stale"):
-                    self.assertEqual(override.returncode, 0, override.stderr)
-                    entries = json.loads(override.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
-                    env = {item["name"]: item["value"] for item in entries}
-                    self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
-                    self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                self.assertEqual(override.returncode, 0, override.stderr)
+                entries = json.loads(override.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
+                env = {item["name"]: item["value"] for item in entries}
+                self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                if workdir == "/tmp":
                     self.check_bog84_workload_setup((("400000", 5),), selected_ids=[journeys.BOG84_INTAKE],
                                                    job_env=env)
-                else:
-                    self.assertEqual((override.returncode, override.stdout), (2, ""))
-                    self.assertIn(f"O1/J3 workspace override {workdir} must point to a writable ext4 mount",
-                                  override.stderr)
 
         container["env"] = [*inputs, {"name": "KSLIP_PARAM_BOG84_HOST", "value": "gcp-us-central1"}]
         manifest.write_text(json.dumps(failed_job))

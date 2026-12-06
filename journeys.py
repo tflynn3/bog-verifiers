@@ -196,7 +196,13 @@ def bog84_intake_workspace(work=None, *, staging=False):
     raise ValueError("bog-linux-01 requires writable ext4 workspace: " + ", ".join(checked))
 
 
-def bog84_o4_requires_ext4(journey_id):
+def bog84_host():
+    return os.environ.get(BOG84_HOST_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_HOST") or "bog-linux-01"
+
+
+def bog84_requires_ext4(journey_id, host):
+    if journey_id == BOG84_INTAKE:
+        return host == "bog-linux-01"
     if journey_id == "bog/8.4/O4/J1":
         return True
     return journey_id == "bog/8.4/O4/J2" and bool(
@@ -216,8 +222,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     local_ext4 = journey_id in BOG83_EXT4_JOURNEYS and host == "bog-linux-01"
     observed = journey_id in (bog83_j1.JOURNEY, bog83_j1.J3)
     configured = os.environ.get(BOG83_WORKDIR_PARAM) or None
-    bog84_host = os.environ.get(BOG84_HOST_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_HOST") or "bog-linux-01"
-    bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or bog84_host == "bog-linux-01")
+    qualification_host = bog84_host()
+    bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or qualification_host == "bog-linux-01")
     explicit_bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
         explicit_bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
@@ -230,7 +236,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         bog84_root = next((path for path in (BOG84_WORKLOAD_MOUNT, worker_scratch) if path.is_dir()), None)
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
-    require_ext4 = bog84_local_intake or bog84_o4_requires_ext4(journey_id)
+    require_ext4 = bog84_requires_ext4(journey_id, qualification_host)
     extra = {"host": host} if observed else {}
     try:
         if require_ext4:
@@ -285,7 +291,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         if bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
             env["TMPDIR"] = tmp
         if journey_id == BOG84_INTAKE:
-            env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
+            env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: qualification_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
             if not value and not shutil.which("clickhouse"):
@@ -431,8 +437,9 @@ def main(source, work, sha, verify):
         return infra("SLIPWAY_PARAM_JOURNEYS lists no journey IDs")
     if malformed:
         return infra("malformed journey IDs: " + ", ".join(malformed))
-    if all(bog84_o4_requires_ext4(journey_id) for journey_id in ids):
-        (work / "stage").write_text("qualify O4 scratch")
+    qualification_host = bog84_host()
+    if all(bog84_requires_ext4(journey_id, qualification_host) for journey_id in ids):
+        (work / "stage").write_text("qualify Bog 8.4 scratch")
         try:
             with bog84_intake_workspace(work):
                 pass

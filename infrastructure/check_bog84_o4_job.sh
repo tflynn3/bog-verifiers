@@ -477,7 +477,6 @@ if [ -n "$prepare" ]; then
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
     job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" --arg workflow_step "$workflow_step" \
-        --arg source_namespace "$source_namespace" \
         --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" --arg worker "$worker" \
         --arg retry_image "$retry_image" "$journey_params"'
         def clean_labels:
@@ -527,13 +526,13 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o4" or ($prepare == "o1" and $source_namespace != "") or
+        if $prepare == "o4" or $prepare == "o1" or
             ($prepare == "o2" and $workflow_step != "") then
             # Worker preflight qualifies the scratch root on the claim. A retained
             # path under that mount may still be absent or unwritable.
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
-        elif $prepare == "o1" or $prepare == "o2" then
+        elif $prepare == "o2" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |

@@ -128,8 +128,8 @@ runs the full selection, including any sibling journeys that previously rejected
 It uses the recorded verifier image digest and the step's pinned repository
 inputs. The retained-run retry sets the workspace to the claim's mounted scratch
 root, `/bog-workload`, even if the failed step specified a stale workspace.
-A retry prepared from a saved Job manifest also replaces any workspace under
-`/bog-workload/` with the mount root checked by worker preflight.
+A retry prepared from a saved Job manifest also replaces its workspace
+override with the mount root checked by worker preflight.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1-run kagent FAILED_WORKFLOWRUN o1 > retry.json
@@ -168,9 +168,9 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
-The prepared retry sets `TMPDIR=/bog-workload`. Retries prepared from live
-cluster resources select that mount as their workspace. Preflight checks the
-destination worker and local claim. It uses server-side dry-run for both the Job and its
+The prepared retry sets `TMPDIR=/bog-workload` and selects that mount as its
+workspace. Preflight checks the destination worker and local claim. It uses
+server-side dry-run for both the Job and its
 verifier Pod to check that admission preserves the scratch mount, temporary
 directory, and four-CPU configuration. On the worker, run
 `sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that
