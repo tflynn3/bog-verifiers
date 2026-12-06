@@ -107,6 +107,9 @@ claim mount named by `BOG84_O4_WORKLOAD` or a verifier-visible
 workload root can expose the full claim with a `scratch` child or mount
 scratch directly. If `BOG84_WORKDIR` names the configured workload root, the
 runner checks its `scratch` child first.
+An explicit `BOG84_WORKDIR` can also point to a full claim mounted at a custom
+path without a workload alias. If the root fails qualification, the runner
+checks its `scratch` child for writable ext4.
 With no explicit override, the runner also checks the worker's provisioned
 `/srv/bog-84-workload/scratch` directory and the standard Linux temporary
 directories. Each fallback must support creating private scratch on ext4.

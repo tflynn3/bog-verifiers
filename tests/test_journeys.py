@@ -124,6 +124,17 @@ class JourneysTest(unittest.TestCase):
                              "KSLIP_PARAM_BOG84_WORKDIR": str(workload if full_claim else unmounted)},
                 )
 
+    def test_bog84_local_intake_discovers_scratch_inside_explicit_workdir(self):
+        mount = Path(self.tmp.name).resolve() / "workload"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE], worker_layout=True, worker_root_env=None,
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount),
+                     "BOG84_WORKLOAD_ROOT": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "",
+                     "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": ""},
+        )
+
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
             (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],

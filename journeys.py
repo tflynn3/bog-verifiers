@@ -198,6 +198,11 @@ def bog84_intake_workspace(work=None, *, staging=False):
         if mount in workload_mounts and (mount / "scratch").is_dir():
             roots.append(mount / "scratch")
         roots.append(mount)
+        if mount not in workload_mounts and (mount / "scratch").is_dir():
+            # A custom WORKDIR can expose the full claim without a workload
+            # alias. Keep the explicit directory first and qualify its child
+            # independently if the root is an unwritable mount or on overlay.
+            roots.append(mount / "scratch")
     if not configured or controller_default:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
