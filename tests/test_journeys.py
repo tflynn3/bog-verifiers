@@ -620,6 +620,8 @@ class JourneysTest(unittest.TestCase):
             {"name": "TMPDIR", "value": "/bog-workload"},
             {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
             {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/bog-workload"},
+            {"name": "KSLIP_PARAM_ARTIFACT_DIR", "value": "/bog-workload"},
+            {"name": "SLIPWAY_PARAM_ARTIFACT_DIR", "value": "/bog-workload"},
         ])
         self.assertEqual(verify_container["volumeMounts"], [
             {"name": "bog-84-workload", "mountPath": "/bog-workload", "subPath": "scratch", "readOnly": False},
@@ -637,6 +639,7 @@ class JourneysTest(unittest.TestCase):
         # The WorkflowRun survives Job garbage collection and records the exact image.
         params = {item["name"].removeprefix("KSLIP_PARAM_").lower(): item["value"] for item in inputs}
         params["repository"] = "https://git.example/bog.git"
+        params["artifact_dir"] = "/old-worker/reports"
         verification = {"image": container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o1", "verify": {
@@ -707,6 +710,8 @@ class JourneysTest(unittest.TestCase):
                                          "SLIPWAY_PARAM_REPOSITORY": repository,
                                          "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
                                          "SLIPWAY_PARAM_BOG84_WORKDIR": "/bog-workload",
+                                         "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
+                                         "SLIPWAY_PARAM_ARTIFACT_DIR": "/bog-workload",
                                          "TMPDIR": "/bog-workload",
                                          journeys.BOG84_O4_WORKLOAD_ENV: "/bog-workload"})
         retry_file = base / "o1-retry.json"
@@ -732,8 +737,16 @@ class JourneysTest(unittest.TestCase):
                                POD_REQUEST=str(pod_request), ADMITTED_POD=str(admitted_pod),
                                WORKLOAD_PV=json.dumps(destination_volume))
         target["metadata"].update(name="bog84-o1-retry-test", uid="admitted-job-uid")
-        admitted_file.write_text(json.dumps(target))
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": target_pod}))
+        artifact_param = next(item for item in target_container["env"]
+                              if item["name"] == "SLIPWAY_PARAM_ARTIFACT_DIR")
+        artifact_param["value"] = "/old-worker/reports"
+        admitted_file.write_text(json.dumps(target))
+        stale_artifacts = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(stale_artifacts.returncode, 2, stale_artifacts.stdout)
+        self.assertIn("admission must preserve", stale_artifacts.stderr)
+        artifact_param["value"] = "/bog-workload"
+        admitted_file.write_text(json.dumps(target))
         host_labels[:] = ["bog-linux-01"]
         wrong_worker = subprocess.run(preflight, env=dict(destination_env, WORKLOAD_PV=json.dumps(destination_volume)),
                                       capture_output=True, text=True, timeout=5)

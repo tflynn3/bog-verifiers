@@ -284,8 +284,9 @@ same_retry_inputs() {
             } elif local_intake(journeys($env); param($env; "BOG84_HOST")) and
                    ($retry == "o1" or (o4_selected(journeys($env)) | not)) then {
                 workdir: param($env; "BOG84_WORKDIR"), host: param($env; "BOG84_HOST"), tmpdir: $env.TMPDIR,
+                artifactDir: param($env; "ARTIFACT_DIR"),
                 directInputs: ($env | with_entries(select(.key | test(
-                    "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT|BOG84_(WORKDIR|HOST)))$"
+                    "^SLIPWAY_(REPOSITORY|CANDIDATE_BRANCH|CANDIDATE_COMMIT|PARAM_(MODE|JOURNEYS|REPOSITORY|BRANCH|COMMIT|BOG84_(WORKDIR|HOST)|ARTIFACT_DIR))$"
                 ))))
             } elif o4_selected(journeys($env)) then {
                 clickhouse: param($env; "BOG84_CLICKHOUSE"), workdir: param($env; "BOG84_WORKDIR"),
@@ -551,11 +552,10 @@ if [ -n "$prepare" ]; then
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
                  else set_param_aliases("BOG84_WORKDIR"; $scratch) end)
         else . end |
-        if $prepare == "o4" then
-            (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
-                (map(select(.name != "KSLIP_PARAM_ARTIFACT_DIR" and .name != "SLIPWAY_PARAM_ARTIFACT_DIR")) +
-                 [{name: "KSLIP_PARAM_ARTIFACT_DIR", value: "/bog-workload"},
-                  {name: "SLIPWAY_PARAM_ARTIFACT_DIR", value: "/bog-workload"}])
+        if $prepare == "o1" or $prepare == "o4" then
+            # Only the destination claim scratch is guaranteed to be writable.
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
+                set_param_aliases("ARTIFACT_DIR"; "/bog-workload")
         else . end |
         if $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
@@ -626,6 +626,7 @@ qualified_job() {
     param($env; "MODE") == "journeys" and
     (if $prepare == "o1" then
         local_intake($ids; $host) and $workdir != "" and $env.TMPDIR == "/bog-workload" and
+        param($env; "ARTIFACT_DIR") == "/bog-workload" and
         pinned_inputs($verify; $env) and
         all($ids[]; . == "" or . == "bog/8.4/O1/J1" or . == "bog/8.4/O1/J2" or . == "bog/8.4/O1/J3")
      elif $prepare == "o2" then

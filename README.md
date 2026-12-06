@@ -179,8 +179,9 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
-The prepared retry sets `TMPDIR=/bog-workload` and selects that mount as its
-workspace. Preflight checks the destination worker and local claim. It uses
+The prepared retry sets `TMPDIR=/bog-workload` and uses that mount for its
+workspace and verifier artifacts. This replaces any artifact directory retained
+from the source Job. Preflight checks the destination worker and local claim. It uses
 server-side dry-run for both the Job and its
 verifier Pod to check that admission preserves the scratch mount, temporary
 directory, and four-CPU configuration. On the worker, run
