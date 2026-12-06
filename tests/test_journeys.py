@@ -788,14 +788,21 @@ class JourneysTest(unittest.TestCase):
                     [ "${KUBECONFIG:-}" != "${BOG84_RETRY_KUBECONFIG:-destination-config}" ] || exit 98
                     cat "$WORKFLOW_RUN"
                     ;;
-                *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
+                *" get nodes "*)
+                    if [ "${NO_QUALIFIED_NODE:-0}" = 1 ]; then echo '{"items":[]}'; else
+                        printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}'
+                    fi ;;
                 *" get job bog84-o1-retry-test -o json") cat "$ADMITTED_JOB" ;;
                 *" get pods -l batch.kubernetes.io/controller-uid=admitted-job-uid -o json") cat "$LIVE_PODS" ;;
                 *" exec live-intake -c verify -- python3 -B -c "*)
                     printf '%s' "$*" > "$RUNTIME_PROBE"
                     ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pv bog-84-workload --ignore-not-found "*) printf '%s' "${EXISTING_PV:-}" ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" apply --dry-run=server -f -") cat > "$STORAGE_ADMISSION" ;;
+                *" apply -f -") cat > "$STORAGE_APPLIED" ;;
+                *" wait --for=jsonpath="*" pvc/bog-84-workload") test -s "$STORAGE_APPLIED" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
                     cat > "$POD_REQUEST"
                     cat "$ADMITTED_POD"
@@ -1020,6 +1027,8 @@ class JourneysTest(unittest.TestCase):
             [ "$previous" = ops@benchmark-worker ] || exit 91
             case "$last" in
                 *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_O2_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'") ;;
+                *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--scratch-only'")
+                    test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94 ;;
                 *) exit 92 ;;
             esac
             grep -q 'UID 65532 cannot create private scratch' || exit 93
@@ -1029,6 +1038,24 @@ class JourneysTest(unittest.TestCase):
             }
             """))
         ssh.chmod(0o755)
+        provision = [str(check), "--provision-o1", "benchmarks"]
+        storage_admission = base / "storage-admission.json"
+        storage_applied = base / "storage-applied.json"
+        provision_env = dict(destination_env, BOG84_RETRY_WORKER_SSH="ops@benchmark-worker",
+                             STORAGE_ADMISSION=str(storage_admission), STORAGE_APPLIED=str(storage_applied))
+        for blocked, diagnostic in (
+            (dict(NO_QUALIFIED_NODE="1"), "Ready, schedulable worker"),
+            (dict(EXISTING_PV='{"spec":{"claimRef":{"namespace":"other"}}}'), "is not reserved"),
+            (dict(WORKER_FILESYSTEM="overlay"), "worker scratch is on overlay"),
+        ):
+            failure = subprocess.run(provision, env=dict(provision_env, **blocked),
+                                     capture_output=True, text=True, timeout=5)
+            self.assertEqual(failure.returncode, 2, failure.stdout + failure.stderr)
+            self.assertIn(diagnostic, failure.stderr)
+            self.assertFalse(storage_applied.exists())
+        subprocess.run(provision, env=provision_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(storage_applied.read_text()), json.loads(storage.stdout))
+        self.assertEqual(storage_applied.read_text(), storage_admission.read_text())
         submitted_file = base / "o1-submitted.json"
         submit = [str(check), "--retry-o1-run", "kagent", "expired", "o1", "benchmarks"]
         submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),

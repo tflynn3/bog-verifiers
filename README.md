@@ -181,6 +181,12 @@ local volume and claim for the destination namespace and hostname. For a
 destination with no existing `bog-84-workload` volume, apply the rendered
 manifest before running preflight.
 
+On a qualified destination where the worker is already registered with
+Kubernetes, `BOG84_RETRY_WORKER_SSH=ops@benchmark-worker infrastructure/check_bog84_o4_job.sh --provision-o1 benchmarks`
+prepares ext4 scratch on the worker, applies the local volume and claim, and
+checks the binding. Run it with the destination Kubernetes context and the
+same workload root and hostname configuration used to prepare the retry.
+
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.git \
   BOG84_RETRY_IMAGE="registry.example/bog-verifier@$original_digest" \

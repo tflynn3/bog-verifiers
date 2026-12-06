@@ -46,6 +46,7 @@ esac
 runtime=false
 runtime_retry=
 rollout=false
+provision=false
 managed=
 standalone=false
 manifest=false
@@ -93,7 +94,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--provision-o1|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -109,6 +110,7 @@ case "$1" in
         job=
         ;;
     --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
+    --provision-o1) provision=true; storage=o1; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
     --preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed)
         managed=${1#--preflight-}; managed=${managed%-managed}; namespace=$2; job=
@@ -166,7 +168,7 @@ if [ -n "$worker_override" ]; then
     fi
 fi
 
-if [ -n "$storage" ]; then
+if [ -n "$storage" ] && ! "$provision"; then
     case "$namespace" in
         ''|*[!a-z0-9-]*|-*|*-) namespace= ;;
     esac
@@ -316,6 +318,26 @@ if ! "$manifest" && ! {
 }; then
     echo "Expected a Ready, schedulable worker labeled kubernetes.io/hostname=$worker with at least four allocatable CPUs" >&2
     failed=1
+fi
+if "$provision"; then
+    [ "$failed" -eq 0 ] || exit 2
+    if [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        echo "Set BOG84_RETRY_WORKER_SSH to provision O1/J3 scratch on bog-linux-01" >&2
+        exit 2
+    fi
+    objects=$("$0" --storage-o1 "$namespace") || exit 2
+    existing=$(kube get pv bog-84-workload --ignore-not-found -o json) || exit 2
+    if [ -n "$existing" ] && ! printf '%s\n' "$existing" | jq -e --arg ns "$namespace" '
+        .spec.claimRef.namespace == $ns and .spec.claimRef.name == "bog-84-workload"
+    ' >/dev/null; then
+        echo "Existing PV bog-84-workload is not reserved for $namespace/bog-84-workload" >&2
+        exit 2
+    fi
+    printf '%s\n' "$objects" | kube apply --dry-run=server -f - >/dev/null || exit 2
+    check_worker_inputs --scratch-only || exit 2
+    printf '%s\n' "$objects" | kube apply -f - || exit 2
+    kubectl --request-timeout=20s -n "$namespace" wait --for=jsonpath='{.status.phase}'=Bound --timeout=15s \
+        pvc/bog-84-workload || exit 2
 fi
 if ! "$manifest" && ! {
     claim=$(kube -n "$namespace" get pvc bog-84-workload -o json) &&
