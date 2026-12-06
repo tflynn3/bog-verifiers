@@ -6,6 +6,20 @@ get_workload_claim() {
     kubectl --request-timeout=5s -n "$1" get pvc bog-84-workload --ignore-not-found -o json
 }
 
+ensure_workload_claim() {
+    claim=$(get_workload_claim "$2") || return 2
+    phase=
+    if [ -n "$claim" ]; then
+        phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || return 2
+    fi
+    if [ -z "$claim" ] || [ "$phase" = Pending ]; then
+        "$0" "--provision-$1" "$2" >&2 || return 2
+        repair_scratch=false
+    else
+        repair_scratch=true
+    fi
+}
+
 case "${1:-}" in
 --retry-o1-job|--retry-o1-run|--retry-o2-job|--retry-o2-run|--retry-o4-job|--retry-o4-run)
     objective=${1#--retry-}
@@ -41,17 +55,7 @@ case "${1:-}" in
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
-    repair_scratch=false
-    claim=$(get_workload_claim "$destination") || exit 2
-    phase=
-    if [ -n "$claim" ]; then
-        phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || exit 2
-    fi
-    if [ -z "$claim" ] || [ "$phase" = Pending ]; then
-        "$0" "--provision-$objective" "$destination" >&2 || exit 2
-    else
-        repair_scratch=true
-    fi
+    ensure_workload_claim "$objective" "$destination" || exit 2
     BOG84_RETRY_REPAIR_SCRATCH=$repair_scratch "$0" "--preflight-$objective" "$destination" "$manifest_file" >&2 || exit 2
     kubectl --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
     exit 0
@@ -282,6 +286,12 @@ check_worker_inputs() {
             -- "$BOG84_RETRY_WORKER_SSH" "$probe"
 }
 
+qualify_worker_scratch() {
+    check_worker_inputs --check-scratch || {
+        check_worker_inputs --scratch-only && check_worker_inputs --check-scratch
+    }
+}
+
 same_retry_inputs() {
     printf '%s\n' "$1" "$2" | jq -es --arg retry "$selection" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
@@ -369,6 +379,11 @@ if "$provision"; then
     kubectl --request-timeout=20s -n "$namespace" wait --for=jsonpath='{.status.phase}'=Bound --timeout=15s \
         pvc/bog-84-workload || exit 2
 fi
+
+repair_scratch=false
+if "$rollout" && [ "$managed" = o4 ] && [ "$failed" -eq 0 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+    ensure_workload_claim o4 "$namespace" || exit 2
+fi
 if ! "$manifest" && ! {
     claim=$(kube -n "$namespace" get pvc bog-84-workload -o json) &&
     printf '%s\n' "$claim" | jq -es 'length == 1 and .[0].status.phase == "Bound"' >/dev/null
@@ -406,6 +421,9 @@ if [ -n "$managed" ]; then
     if [ "$managed" = o1 ]; then worker_check=--check-scratch; fi
     if [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
         echo "Set BOG84_RETRY_WORKER_SSH to verify the worker $objective_label fixtures before $operation" >&2
+        failed=1
+    elif [ "$failed" -eq 0 ] && "$repair_scratch" && ! qualify_worker_scratch; then
+        echo "$objective_label $operation could not qualify ext4 scratch at $workload_root on $worker" >&2
         failed=1
     elif [ "$failed" -eq 0 ] && ! check_worker_inputs "$worker_check"; then
         echo "$objective_label $operation could not verify worker inputs at $workload_root on $worker" >&2
@@ -874,9 +892,7 @@ if [ -n "$retry_preflight" ]; then
         if [ "${BOG84_RETRY_REPAIR_SCRATCH:-}" = true ]; then
             # Repair scratch only after checking the bound claim and admitted mounts.
             # Qualification of the selected fixtures still runs separately.
-            if ! check_worker_inputs --check-scratch && ! {
-                check_worker_inputs --scratch-only && check_worker_inputs --check-scratch
-            }; then
+            if ! qualify_worker_scratch; then
                 echo "O${retry_preflight#o} retry could not qualify ext4 scratch at $workload_root on $worker" >&2
                 exit 2
             fi

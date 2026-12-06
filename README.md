@@ -409,9 +409,11 @@ For a managed run, set `BOG84_KSLIP_IMAGE` to the published
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 digest and set `BOG84_RETRY_WORKER_SSH` to the qualified worker's SSH login
 with noninteractive sudo. Run `infrastructure/check_bog84_o4_job.sh --rollout-o4 NAMESPACE`
-against the benchmark cluster before submitting a new WorkflowRun. This checks
-the bound local claim, writable ext4 scratch and ClickHouse before rolling out
-the controller. Use `--preflight-o4-managed NAMESPACE` to recheck the worker
+against the benchmark cluster before submitting a new WorkflowRun. This binds
+the static local claim if it is absent or Pending and repairs missing or
+unwritable scratch on a qualified ext4 volume. It verifies scratch as UID 65532
+and checks the provisioned ClickHouse before rolling out the controller. Use
+`--preflight-o4-managed NAMESPACE` to recheck the worker
 and deployed controller. For a standalone retry, prepare a fresh manifest
 from the failed Job, retaining its pinned image, commit, and journey selection.
 Run the preflight against the destination cluster before submitting the retry.

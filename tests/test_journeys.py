@@ -2484,11 +2484,20 @@ class JourneysTest(unittest.TestCase):
                     esac
                     ;;
                 *" get pvc "*)
+                    if [ -n "${BOOTSTRAP_STATE:-}" ]; then
+                        if [ -s "$APPLIED" ]; then
+                            printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"bog-84-workload"}}'
+                        elif [ "$BOOTSTRAP_STATE" = Pending ]; then
+                            printf '%s' "$PENDING_CLAIM"
+                        fi
+                        exit 0
+                    fi
                     [ "$KUBE_CLAIM" != absent ] || exit 1
                     phase=$KUBE_CLAIM
                     if [ "$phase" = wrong-volume ]; then phase=Bound; fi
                     printf '{"status":{"phase":"%s"},"spec":{"volumeName":"workload"}}\\n' "$phase"
                     ;;
+                *" get pv "*" --ignore-not-found "*) ;;
                 *" get pv "*)
                     if [ "$KUBE_CLAIM" = wrong-volume ]; then
                         printf '%s' '{"spec":{"hostPath":{"path":"/tmp/empty"}}}'
@@ -2500,6 +2509,10 @@ class JourneysTest(unittest.TestCase):
                 *" get deployment "*" -o json "*)
                     printf '{"spec":{"template":{"spec":{"containers":[{"name":"controller","image":"%s","env":[{"name":"BOG84_WORKLOAD_NODE","value":"%s"}]}]}}}}\\n' "$KUBE_CONTROLLER" "$DEPLOYED_WORKER"
                     ;;
+                *" patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
+                *" apply --dry-run=server -f - "*) cat > "$STORAGE_DRY_RUN" ;;
+                *" apply -f - "*) cat > "$APPLIED" ;;
+                *" wait "*) test -s "$APPLIED" ;;
             esac
             """))
         kubectl.chmod(0o755)
@@ -2548,6 +2561,12 @@ class JourneysTest(unittest.TestCase):
             printf 'worker probe %s\\n' "$*" >> "$KUBE_CALLS"
             script=$(cat)
             case "$script" in *bog84_check_density*check_clickhouse*) ;; *) exit 3 ;; esac
+            case "$*" in
+                *"'--scratch-only'") if [ -n "${REPAIRED:-}" ]; then touch "$REPAIRED"; fi; exit 0 ;;
+                *"'--check-scratch'")
+                    if [ -n "${REPAIRED:-}" ]; then test -e "$REPAIRED"; exit $?; fi
+                    if [ "${O4_ROLLOUT:-}" = yes ]; then exit 0; fi ;;
+            esac
             exit "$PROBE_STATUS"
             """))
         ssh.chmod(0o755)
@@ -2616,6 +2635,7 @@ class JourneysTest(unittest.TestCase):
                 calls.write_text("")
                 proc = subprocess.run([command[0], "--" + action, "kagent"],
                                       env=dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test",
+                                               O4_ROLLOUT="yes" if action == "rollout-o4" else "",
                                                PROBE_STATUS=str(ready)),
                                       capture_output=True, text=True, timeout=5)
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
@@ -2626,6 +2646,43 @@ class JourneysTest(unittest.TestCase):
                     self.assertLess(trace.index("worker probe"), trace.index("patch deployment"))
                 else:
                     self.assertNotIn("patch deployment", trace)
+
+        repaired = base / "repaired"
+        rollout_o4 = [command[0], "--rollout-o4", "kagent"]
+        repair_env = dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test", PROBE_STATUS="0",
+                          REPAIRED=str(repaired))
+        calls.write_text("")
+        result = subprocess.run(rollout_o4, env=repair_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(repaired.exists())
+        trace = calls.read_text()
+        self.assertLess(trace.index("get pv "), trace.index("'--scratch-only'"))
+        self.assertLess(trace.index("'--scratch-only'"), trace.rindex("'--check-scratch'"))
+        self.assertLess(trace.rindex("'--check-scratch'"), trace.index("'--check-o4'"))
+        self.assertLess(trace.index("'--check-o4'"), trace.index("patch deployment"))
+
+        if real_kubectl := shutil.which("kubectl"):
+            applied, dry_run = base / "applied", base / "storage-dry-run"
+            storage = subprocess.run([command[0], "--storage-o4", "kagent"], check=True,
+                                     capture_output=True, text=True, timeout=5)
+            volume, claim = json.loads(storage.stdout)["items"]
+            pending = dict(claim, status={"phase": "Pending"})
+            for state, objects in (("absent", [volume, claim]), ("Pending", [volume])):
+                with self.subTest(managed_o4_claim=state):
+                    calls.write_text("")
+                    result = subprocess.run(rollout_o4, env=dict(
+                        repair_env, BOOTSTRAP_STATE=state, PENDING_CLAIM=json.dumps(pending),
+                        APPLIED=str(applied), STORAGE_DRY_RUN=str(dry_run), REAL_KUBECTL=real_kubectl,
+                    ), capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(json.loads(applied.read_text())["items"], objects)
+                    self.assertEqual(applied.read_text(), dry_run.read_text())
+                    trace = calls.read_text()
+                    self.assertLess(trace.index("apply --dry-run"), trace.index("'--scratch-only'"))
+                    self.assertLess(trace.index("'--scratch-only'"), trace.index("apply -f"))
+                    self.assertLess(trace.index("wait --for"), trace.index("'--check-o4'"))
+                    self.assertLess(trace.index("'--check-o4'"), trace.index("patch deployment"))
+                    applied.unlink()
 
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
