@@ -280,23 +280,24 @@ image=
 if ! "$standalone"; then
     if "$rollout"; then
         [ "$failed" -eq 0 ] || exit 2
-        if [ -n "${BOG84_WORKLOAD_NODE:-}" ]; then
-            controller_patch=$(jq -n --arg image "$BOG84_KSLIP_IMAGE" --arg worker "$worker" '
-                {spec:{template:{spec:{containers:[{name:"controller", image:$image,
-                    env:[{name:"BOG84_WORKLOAD_NODE", value:$worker, valueFrom:null}]}]}}}}
-            ') || exit 2
-            kube -n kslip-system patch deployment/kslip-controller --type=strategic -p "$controller_patch" || exit 2
-        else
-            kube -n kslip-system set image deployment/kslip-controller "controller=$BOG84_KSLIP_IMAGE" || exit 2
-        fi
+        # The worker verified above must be the one used by newly generated Jobs.
+        # Set it even when using the default, since a previous rollout may have selected another worker.
+        controller_patch=$(jq -n --arg image "$BOG84_KSLIP_IMAGE" --arg worker "$worker" '
+            {spec:{template:{spec:{containers:[{name:"controller", image:$image,
+                env:[{name:"BOG84_WORKLOAD_NODE", value:$worker, valueFrom:null}]}]}}}}
+        ') || exit 2
+        kube -n kslip-system patch deployment/kslip-controller --type=strategic -p "$controller_patch" || exit 2
         kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
     else
         kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
     fi
-    if ! image=$(kube -n kslip-system get deployment kslip-controller \
-        -o 'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].image}'); then
+    if ! controller=$(kube -n kslip-system get deployment kslip-controller -o json |
+        jq -ser '[.[].spec.template.spec.containers[] | select(.name == "controller")] |
+            if length == 1 then .[0] else error("expected one controller container") end'); then
         failed=1
+        controller='{}'
     fi
+    image=$(printf '%s\n' "$controller" | jq -r '.image // ""')
     case "$image" in
         ""|ghcr.io/kslip-dev/kslip:v0.3.1)
             echo "A patched kslip controller image is required. Current image: ${image:-unknown}" >&2
@@ -307,14 +308,18 @@ if ! "$standalone"; then
         echo "Controller image ${image:-unknown} differs from expected $BOG84_KSLIP_IMAGE" >&2
         failed=1
     fi
-    if [ -n "${BOG84_WORKLOAD_NODE:-}" ]; then
-        deployed_worker=$(kube -n kslip-system get deployment kslip-controller -o json |
-            jq -er '.spec.template.spec.containers[] | select(.name == "controller") |
-                .env[]? | select(.name == "BOG84_WORKLOAD_NODE") | .value') || deployed_worker=
+    if deployed_worker=$(printf '%s\n' "$controller" |
+        jq -er '[.env[]? | select(.name == "BOG84_WORKLOAD_NODE")] |
+            if length == 0 then "bog-linux-01"
+            elif length == 1 and .[0].valueFrom == null then
+                (.[0].value // "" | if . == "" then "bog-linux-01" else . end)
+            else error("cannot resolve controller workload hostname") end'); then
         if [ "$deployed_worker" != "$worker" ]; then
-            echo "Controller workload hostname ${deployed_worker:-unset} differs from expected $worker" >&2
+            echo "Controller workload hostname $deployed_worker differs from expected $worker" >&2
             failed=1
         fi
+    else
+        failed=1
     fi
 fi
 

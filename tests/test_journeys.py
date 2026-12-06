@@ -1376,16 +1376,15 @@ class JourneysTest(unittest.TestCase):
                     fi
                     ;;
                 *" get deployment "*" -o json "*)
-                    printf '{"spec":{"template":{"spec":{"containers":[{"name":"controller","env":[{"name":"BOG84_WORKLOAD_NODE","value":"%s"}]}]}}}}\\n' "$DEPLOYED_WORKER"
+                    printf '{"spec":{"template":{"spec":{"containers":[{"name":"controller","image":"%s","env":[{"name":"BOG84_WORKLOAD_NODE","value":"%s"}]}]}}}}\\n' "$KUBE_CONTROLLER" "$DEPLOYED_WORKER"
                     ;;
-                *" get deployment "*) printf '%s\\n' "$KUBE_CONTROLLER" ;;
             esac
             """))
         kubectl.chmod(0o755)
         calls = base / "calls"
         digest = "registry.example/kslip@sha256:" + "a" * 64
         command = [str(ROOT / "infrastructure" / "check_bog84_o4_job.sh"), "--rollout", "kagent"]
-        for worker, claim, target, controller, expected, sets_image in (
+        for worker, claim, target, controller, expected, patches_controller in (
             ("bog-linux-01", "Bound", "registry.example/kslip:latest", digest, 2, False),
             ("absent", "Bound", digest, digest, 2, False),
             ("wrong-hostname-label", "Bound", digest, digest, 2, False),
@@ -1399,18 +1398,27 @@ class JourneysTest(unittest.TestCase):
                 calls.write_text("")
                 env = dict(os.environ, PATH=f"{base}{os.pathsep}{os.environ['PATH']}",
                            BOG84_KSLIP_IMAGE=target, KUBE_CALLS=str(calls),
-                           KUBE_WORKER=worker, KUBE_CLAIM=claim, KUBE_CONTROLLER=controller)
+                           KUBE_WORKER=worker, KUBE_CLAIM=claim, KUBE_CONTROLLER=controller,
+                           DEPLOYED_WORKER="bog-linux-01")
                 proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(proc.returncode, expected, proc.stderr)
                 trace = calls.read_text()
-                self.assertEqual("set image" in trace, sets_image, trace)
+                self.assertEqual("patch deployment" in trace, patches_controller, trace)
                 if claim == "wrong-volume":
                     self.assertIn("must bind local storage", proc.stderr)
-                if sets_image:
-                    self.assertIn(f"set image deployment/kslip-controller controller={digest}", trace)
-                    self.assertLess(trace.index("get pv "), trace.index("set image"))
-                    self.assertLess(trace.index("set image"), trace.index("rollout status"))
+                if patches_controller:
+                    self.assertIn(f'"image": "{digest}"', trace)
+                    self.assertIn('"value": "bog-linux-01"', trace)
+                    self.assertLess(trace.index("get pv "), trace.index("patch deployment"))
+                    self.assertLess(trace.index("patch deployment"), trace.index("rollout status"))
                     self.assertLess(trace.index("rollout status"), trace.index("get deployment"))
+
+        stale_worker = subprocess.run(
+            [command[0], "--preflight", "kagent"], env=dict(env, DEPLOYED_WORKER="old-worker"),
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(stale_worker.returncode, 2, stale_worker.stdout + stale_worker.stderr)
+        self.assertIn("Controller workload hostname old-worker differs from expected bog-linux-01", stale_worker.stderr)
 
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
@@ -1567,9 +1575,10 @@ class JourneysTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux runner with four CPUs")
-    def test_bog84_native_o2_j2_reaches_indexed_comparison(self):
+    def test_bog84_native_o2_journeys_reach_comparison_and_archive_setup(self):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=[journeys.BOG84_RAW_SEARCH])
+        self.check_bog84_density_launch(provision=True)
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux ext4 runner with four CPUs")
