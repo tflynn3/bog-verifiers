@@ -193,11 +193,9 @@ def bog83_ext4_workspace(work=None):
 def bog84_mounted_workload(env, relative):
     """Resolve a provisioned workload input from an ext4 claim's bind mounts."""
     worker_root = bog84_worker_path(env, BOG84_WORKER_SCRATCH).parent
-    inputs = [worker_root / relative]
-    if worker_root == BOG84_WORKER_SCRATCH.parent:
-        # mountinfo roots are relative to the backing filesystem. If /srv
-        # is its own filesystem, a bind of the claim omits the /srv prefix.
-        inputs.append(Path("/") / worker_root.name / relative)
+    # Mountinfo reports paths relative to the backing filesystem. If the
+    # claim's parent is an ext4 mount, its host path prefix is absent.
+    inputs = (worker_root / relative, Path("/") / worker_root.name / relative)
     try:
         mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
     except OSError:
