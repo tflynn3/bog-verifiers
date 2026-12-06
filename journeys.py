@@ -239,11 +239,12 @@ def bog84_intake_workspace(work=None, *, staging=False):
     native_workdir = override is not None and (
         override == BOG84_WORKER_SCRATCH.parent or BOG84_WORKER_SCRATCH.parent in override.parents
     )
-    # The controller can supply a qualified claim alongside a retained workdir
-    # from the previous Job. A usable explicit workdir still takes precedence.
+    # A provisioned claim can remain available when a retained Job references
+    # scratch at its old path. A usable explicit workdir still takes precedence.
     use_claim_fallback = (override is None or controller_workdir or native_workdir or
                           bool(os.environ.get(BOG84_O4_WORKLOAD_ENV)) or
-                          any(override == mount or mount in override.parents for mount in workload_mounts))
+                          any(override == mount or mount in override.parents for mount in workload_mounts) or
+                          (worker_root and not override.is_dir()))
     if use_claim_fallback:
         # A retained claim path can disappear when the claim is remounted.
         # Try the known claim layouts before temporary storage.

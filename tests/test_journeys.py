@@ -167,12 +167,12 @@ class JourneysTest(unittest.TestCase):
         target = str(root / "workload").replace(" ", r"\040")
         mountinfo.write_text(f"31 22 8:1 /archive-bench {target} rw - ext4 /dev/sdb1 rw\n")
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
-        stale_mount = root / "missing-mount"
+        stale_mount = root / "previous-worker" / "scratch"
         with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
             self.check_bog84_workload_setup(
                 (("native", 0),) if native else (("400000", 4),), native=native,
                 selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
-                worker_root_env=None, default_mount=stale_mount,
+                worker_root_env=None,
                 job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "/data/qualified/archive-bench",
                          "KSLIP_PARAM_BOG84_WORKDIR": str(stale_mount),
                          "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
@@ -546,7 +546,6 @@ class JourneysTest(unittest.TestCase):
             }),
             (sorted(journeys.BOG84_O4_JOURNEYS), {
                 "KSLIP_PARAM_BOG84_WORKDIR": str(base / "old-claim"),
-                "BOG84_O4_WORKLOAD": str(base / "old-claim"),
                 "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(worker_root),
                 "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(worker_scratch), "EXPECTED_VERIFIER_TMP": "1",
