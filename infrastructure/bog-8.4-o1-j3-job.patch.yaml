@@ -28,6 +28,12 @@ spec:
             - name: TMPDIR
               valueFrom: null
               value: /bog-workload
+            - name: SLIPWAY_PARAM_BOG84_WORKDIR
+              valueFrom: null
+              value: /bog-workload
+            - name: KSLIP_PARAM_BOG84_WORKDIR
+              valueFrom: null
+              value: /bog-workload
           volumeMounts:
             - name: bog-84-workload
               mountPath: /bog-workload

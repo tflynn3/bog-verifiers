@@ -252,8 +252,12 @@ kube() {
 check_worker_inputs() {
     check=$1
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || return 2
-    probe=$(jq -nr --arg worker "$worker" --arg root "$workload_root" --arg check "$check" '
-        ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $worker, "BOG84_O2_NODE=" + $worker,
+    probe_host=$worker
+    # O1's physical qualification host stays fixed when Kubernetes uses a
+    # different hostname label for scheduling the Job and binding the claim.
+    if [ "$selection" = o1 ]; then probe_host=bog-linux-01; fi
+    probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --arg check "$check" '
+        ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $host, "BOG84_O2_NODE=" + $host,
          "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
         | @sh') || return 2
     probe_script=$(cat "$infra/bog84_density_check.sh" "$infra/provision_bog84_o4.sh") || return 2

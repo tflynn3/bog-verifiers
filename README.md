@@ -177,8 +177,9 @@ directory, and four-CPU configuration. On the worker, run
 UID 65532 can create private scratch on ext4 before submitting the prepared Job.
 If the qualified `bog-linux-01` host is registered under another Kubernetes
 hostname label, set `BOG84_O1_NODE` to that label for both preparation and
-preflight, and when rendering storage. This changes Kubernetes placement while
-keeping O1/J3's `bog-linux-01` benchmark profile.
+preflight, and when rendering storage. Point `BOG84_RETRY_WORKER_SSH` at the
+physical worker. Preflight checks that its short hostname is `bog-linux-01`
+and that UID 65532 can create private ext4 scratch at the path backing the claim.
 For managed Jobs, set `BOG84_WORKLOAD_NODE` to that label when rendering
 storage with `--storage-o1` and when running `--rollout-o1` and
 `--preflight-o1-managed`. Both commands verify the local claim and check ext4

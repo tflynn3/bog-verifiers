@@ -409,6 +409,25 @@ class JourneysTest(unittest.TestCase):
             "status": {"failed": 1},
         }
         manifest.write_text(json.dumps(failed_job))
+        # The standalone strategic patch must also repair stale workspace
+        # aliases when applied without the retry helper.
+        stale_job = json.loads(manifest.read_text())
+        [stale_container] = stale_job["spec"]["template"]["spec"]["containers"]
+        stale_container["env"].extend([
+            {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/tmp/overlay"},
+            {"name": "KSLIP_PARAM_BOG84_WORKDIR", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+        ])
+        applied = subprocess.run(
+            ["kubectl", "patch", "--local", "--type=strategic", "-f", "-",
+             "--patch-file", str(ROOT / "infrastructure/bog-8.4-o1-j3-job.patch.yaml"), "-o", "json"],
+            input=json.dumps(stale_job), capture_output=True, check=True, text=True, timeout=5,
+        )
+        [patched_container] = json.loads(applied.stdout)["spec"]["template"]["spec"]["containers"]
+        self.assertFalse(any(item.get("valueFrom") for item in patched_container["env"]))
+        aliases = {item["name"]: item["value"] for item in patched_container["env"]}
+        for alias in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR"):
+            self.assertEqual(aliases[alias], "/bog-workload")
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], job_env=aliases)
         check = ROOT / "infrastructure/check_bog84_o4_job.sh"
         proc = subprocess.run(
             [str(check), "--prepare-o1", str(manifest)],
@@ -645,7 +664,7 @@ class JourneysTest(unittest.TestCase):
             done
             [ "$previous" = ops@benchmark-worker ] || exit 91
             case "$last" in
-                *"'BOG84_WORKLOAD_NODE=bog-native-worker'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'") ;;
+                *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_O2_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'") ;;
                 *) exit 92 ;;
             esac
             grep -q 'UID 65532 cannot create private scratch' || exit 93
@@ -2441,7 +2460,7 @@ class JourneysTest(unittest.TestCase):
                 env["TMPDIR"] = "/dev/shm" if native else str(workload.parent)
             env[managed_tmpdir] = str(workload)
         if managed_workdir:
-            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="")
+            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", GOTMPDIR="", TMP="", TEMP="")
         if managed_artifact_dir:
             env.update(BOG84_O4_WORKLOAD="", TMPDIR="", TMP="", TEMP="",
                        SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR=str(workload))
