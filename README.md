@@ -280,9 +280,14 @@ O2 entrypoints through workload setup with repaired Job inputs before publishing
 an amd64/arm64 image. Use the digest from its job summary and the SSH destination of the
 qualified worker. The controller tested at verifier revision `2523875` is
 `ghcr.io/tflynn3/bog-verifiers/kslip-controller@sha256:b198f5b5722d6aa7f592eb3b74799b47bef7989d770e35ffecf1a94c9f7e6591`.
-The O2 rollout checks the bound local claim, then verifies
-ext4 scratch, ClickHouse and the density bundle as UID 65532 on the worker
-before updating the controller. The SSH user needs noninteractive sudo.
+On a qualified cluster, the O2 rollout can create a missing static workload
+binding, complete a matching Pending claim, or repair scratch on an existing
+claim. It verifies ext4 scratch, ClickHouse and the density bundle as UID 65532
+on the worker before updating the controller. The SSH user needs
+noninteractive sudo. Set `BOG84_RETRY_CLICKHOUSE_SOURCE` to the absolute path
+of the pinned executable on the worker if rollout or retry needs to install
+it. Provision the verified density bundle on the worker before rollout or
+retry using `provision_bog84_density.sh`.
 
 ```sh
 BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \
@@ -346,8 +351,8 @@ requires `BOG84_RETRY_WORKER_SSH` with noninteractive sudo on the destination
 worker. Both O2 retry commands can create the static workload binding when
 the claim is missing, complete a matching Pending claim, or repair ext4 scratch
 on an existing qualified claim. They check scratch and the selected fixtures
-as UID 65532 before creating a Job. Install the selected ClickHouse and density
-inputs on the worker ahead of the retry. The command prints the new Job name
+as UID 65532 before creating a Job. Provision the selected density input on the
+worker ahead of the retry. The command prints the new Job name
 for runtime checks.
 
 The preflight checks the worker and claim, then uses Kubernetes server-side

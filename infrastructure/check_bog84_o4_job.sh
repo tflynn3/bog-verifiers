@@ -294,7 +294,10 @@ qualify_worker_scratch() {
 
 qualify_worker_inputs() {
     check_worker_inputs "$1" && return 0
-    [ "$1" = --check-o4 ] && [ -n "${2:-}" ] || return 2
+    case "$1" in
+        --check-o2|--check-o2-j2|--check-o4) [ -n "${2:-}" ] || return 2 ;;
+        *) return 2 ;;
+    esac
     case "$2" in
         /*) ;;
         *) echo "BOG84_RETRY_CLICKHOUSE_SOURCE must be an absolute path on the workload worker" >&2; return 2 ;;
@@ -303,7 +306,7 @@ qualify_worker_inputs() {
     # destination executable before allowing rollout or submission.
     check_worker_inputs --check-scratch &&
         check_worker_inputs "$2" &&
-        check_worker_inputs --check-o4
+        check_worker_inputs "$1"
 }
 
 same_retry_inputs() {
@@ -397,7 +400,7 @@ fi
 repair_scratch=false
 if "$rollout" && [ "$failed" -eq 0 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
     case "$managed" in
-        o1|o4) ensure_workload_claim "$managed" "$namespace" || exit 2 ;;
+        o1|o2|o4) ensure_workload_claim "$managed" "$namespace" || exit 2 ;;
     esac
 fi
 if ! "$manifest" && ! {

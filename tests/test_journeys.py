@@ -2585,7 +2585,14 @@ class JourneysTest(unittest.TestCase):
                 *"'--scratch-only'") if [ -n "${REPAIRED:-}" ]; then touch "$REPAIRED"; fi; exit 0 ;;
                 *"'--check-scratch'")
                     if [ -n "${REPAIRED:-}" ]; then test -e "$REPAIRED"; exit $?; fi
-                    if [ "${O4_ROLLOUT:-}" = yes ]; then exit 0; fi ;;
+                    if [ "${SCRATCH_READY:-}" = yes ]; then exit 0; fi ;;
+                *"'/opt/tools/clickhouse'")
+                    touch "$INSTALLED_COMPARATOR"; exit 0 ;;
+                *"'--check-o2'")
+                    if [ -n "${INSTALLED_COMPARATOR:-}" ]; then
+                        test -e "$INSTALLED_COMPARATOR" && test "$DENSITY_READY" = yes
+                        exit $?
+                    fi ;;
             esac
             exit "$PROBE_STATUS"
             """))
@@ -2619,14 +2626,13 @@ class JourneysTest(unittest.TestCase):
 
         for destination, claim, probe_status, expected in (
             ("", "Bound", 0, 2),
-            ("bench@example.test", "Pending", 0, 2),
             ("bench@example.test", "Bound", 2, 2),
             ("bench@example.test", "Bound", 0, 0),
         ):
             with self.subTest(destination=destination, claim=claim, probe_status=probe_status):
                 calls.write_text("")
                 rollout_env = dict(env, BOG84_RETRY_WORKER_SSH=destination, KUBE_CLAIM=claim,
-                                   PROBE_STATUS=str(probe_status))
+                                   SCRATCH_READY="yes", PROBE_STATUS=str(probe_status))
                 proc = subprocess.run([command[0], "--rollout-o2", "kagent"], env=rollout_env,
                                       capture_output=True, text=True, timeout=5)
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
@@ -2655,7 +2661,7 @@ class JourneysTest(unittest.TestCase):
                 calls.write_text("")
                 proc = subprocess.run([command[0], "--" + action, "kagent"],
                                       env=dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test",
-                                               O4_ROLLOUT="yes" if action == "rollout-o4" else "",
+                                               SCRATCH_READY="yes" if action == "rollout-o4" else "",
                                                PROBE_STATUS=str(ready)),
                                       capture_output=True, text=True, timeout=5)
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
@@ -2669,7 +2675,7 @@ class JourneysTest(unittest.TestCase):
 
         repair_env = dict(env, BOG84_RETRY_WORKER_SSH="bench@example.test", PROBE_STATUS="0",
                           REPAIRED=str(base / "repaired"))
-        for objective, check in (("o1", "--check-scratch"), ("o4", "--check-o4")):
+        for objective, check in (("o1", "--check-scratch"), ("o2", "--check-o2"), ("o4", "--check-o4")):
             with self.subTest(repair_managed=objective):
                 repaired = Path(repair_env["REPAIRED"])
                 repaired.unlink(missing_ok=True)
@@ -2681,8 +2687,8 @@ class JourneysTest(unittest.TestCase):
                 trace = calls.read_text()
                 self.assertLess(trace.index("get pv "), trace.index("'--scratch-only'"))
                 self.assertLess(trace.index("'--scratch-only'"), trace.rindex("'--check-scratch'"))
-                if objective == "o4":
-                    self.assertLess(trace.rindex("'--check-scratch'"), trace.index("'--check-o4'"))
+                if objective != "o1":
+                    self.assertLess(trace.rindex("'--check-scratch'"), trace.index(f"'{check}'"))
                 self.assertLess(trace.rindex(f"'{check}'"), trace.index("patch deployment"))
 
         if real_kubectl := shutil.which("kubectl"):
@@ -2691,7 +2697,7 @@ class JourneysTest(unittest.TestCase):
                                      capture_output=True, text=True, timeout=5)
             volume, claim = json.loads(storage.stdout)["items"]
             pending = dict(claim, status={"phase": "Pending"})
-            for objective, check in (("o1", "--check-scratch"), ("o4", "--check-o4")):
+            for objective, check in (("o1", "--check-scratch"), ("o2", "--check-o2"), ("o4", "--check-o4")):
                 for state, objects in (("absent", [volume, claim]), ("Pending", [volume])):
                     with self.subTest(managed=objective, claim=state):
                         calls.write_text("")
@@ -2709,6 +2715,28 @@ class JourneysTest(unittest.TestCase):
                         self.assertLess(trace.index("wait --for"), trace.index(f"'{check}'"))
                         self.assertLess(trace.index(f"'{check}'"), trace.index("patch deployment"))
                         applied.unlink()
+
+        installed = base / "installed-clickhouse"
+        for density_ready, expected in (("no", 2), ("yes", 0)):
+            with self.subTest(density_ready=density_ready):
+                installed.unlink(missing_ok=True)
+                calls.write_text("")
+                result = subprocess.run(
+                    [command[0], "--rollout-o2", "kagent"],
+                    env=dict(repair_env, KUBE_CLAIM="Bound", INSTALLED_COMPARATOR=str(installed),
+                             DENSITY_READY=density_ready, BOG84_RETRY_CLICKHOUSE_SOURCE="/opt/tools/clickhouse"),
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertTrue(installed.exists())
+                trace = calls.read_text()
+                self.assertLess(trace.index("'--check-o2'"), trace.index("'/opt/tools/clickhouse'"))
+                self.assertLess(trace.index("'/opt/tools/clickhouse'"), trace.rindex("'--check-o2'"))
+                if expected:
+                    self.assertIn("O2 rollout could not verify worker inputs", result.stderr)
+                    self.assertNotIn("patch deployment", trace)
+                else:
+                    self.assertLess(trace.rindex("'--check-o2'"), trace.index("patch deployment"))
 
         worker = "benchmark-worker"
         for deployed_worker, expected in ((worker, 0), ("wrong-worker", 2)):
