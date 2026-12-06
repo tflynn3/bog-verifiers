@@ -200,7 +200,8 @@ def bog84_intake_workspace(work=None, *, staging=False):
         override == BOG84_WORKLOAD_MOUNT or BOG84_WORKLOAD_MOUNT in override.parents
     )
     mounts = (override,) if override is not None else ()
-    if override is None or controller_workdir or any(mount in override.parents for mount in workload_mounts):
+    if (override is None or controller_workdir or
+            any(override == mount or mount in override.parents for mount in workload_mounts)):
         # A retained claim path can disappear when the claim is remounted.
         # Try the known claim layouts before temporary storage.
         mounts += workload_mounts
