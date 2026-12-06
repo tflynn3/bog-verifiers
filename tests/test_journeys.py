@@ -132,6 +132,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_mountinfo_ignores_unrelated_and_overlay_mounts(self):
         mountinfo = Path(self.tmp.name) / "mountinfo"
         mountinfo.write_text(
+            "30 22 8:1 / /whole-filesystem rw - ext4 /dev/sda1 rw\n"
             "31 22 8:1 /unrelated/scratch /other rw - ext4 /dev/sda1 rw\n"
             "32 22 0:6 /srv/bog-84-workload/scratch /wrong-fs rw - overlay overlay rw\n"
             r"33 22 8:1 /srv/bog-84-workload/scratch /with\040space rw - ext4 /dev/sda1 rw" "\n"
@@ -2582,6 +2583,20 @@ class JourneysTest(unittest.TestCase):
             standard_mount=True,
         )
         self.assertFalse((mount / "scratch").exists())
+
+    def test_bog84_o4_launches_from_a_relocated_parent_bind_mount(self):
+        base = Path(self.tmp.name).resolve()
+        mountinfo = base / "mountinfo"
+        mountinfo.write_text(f"31 22 8:1 /srv {base} rw - ext4 /dev/sda1 rw\n")
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                worker_layout=True, worker_root_env=None,
+                job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "/srv/workload",
+                         "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+            )
 
     def test_bog84_o4_recovers_stale_workdir_below_workload_root(self):
         root = Path(self.tmp.name).resolve() / "workload"
