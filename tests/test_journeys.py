@@ -79,7 +79,7 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_local_intake_without_ext4_reports_infrastructure_before_build(self):
         self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE])
 
-    def check_bog84_overlay_preflight(self, ids, job_env=None):
+    def check_bog84_overlay_preflight(self, ids, job_env=None, *, expected_overlay=None):
         work = Path(self.tmp.name).resolve()
         env = {**(job_env or {"KSLIP_RUN_UID": "stock-job"}),
                "SLIPWAY_PARAM_JOURNEYS": ",".join(ids)}
@@ -97,7 +97,7 @@ class JourneysTest(unittest.TestCase):
                          [(journey_id, "infra_error") for journey_id in ids])
         for entry in report["suites"]:
             self.assertIn("bog-84-workload claim", entry["diagnostic"])
-            self.assertIn(f"{work} is overlay", entry["diagnostic"])
+            self.assertIn(f"{expected_overlay or work} is overlay", entry["diagnostic"])
             if entry["name"] in journeys.BOG84_O4_JOURNEYS:
                 self.assertIn("infrastructure/check_bog84_o4_job.sh", entry["diagnostic"])
         self.assertFalse((work / "passed").exists())
@@ -301,7 +301,7 @@ class JourneysTest(unittest.TestCase):
         worker_scratch.mkdir(parents=True)
         artifact_dir = base / "reports"
         artifact_dir.mkdir()
-        for ids, extra in (
+        cases = [
             ([journeys.BOG84_INTAKE], {}),
             ([journeys.BOG84_INTAKE], {
                 "KSLIP_PARAM_BOG84_WORKDIR": str(workload), "TEST_FILESYSTEM": "ext4",
@@ -367,7 +367,15 @@ class JourneysTest(unittest.TestCase):
                 "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
             }),
-        ):
+        ]
+        if not Path("/bog-workload").exists():
+            cases.append((sorted(journeys.BOG84_O4_JOURNEYS), {
+                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
+                "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
+                "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(worker_scratch),
+            }))
+        for ids, extra in cases:
             with self.subTest(ids=ids):
                 selected = ",".join(ids)
                 proc = subprocess.run([str(base / "verify.sh")],
@@ -375,10 +383,12 @@ class JourneysTest(unittest.TestCase):
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(list(workload.iterdir()), [])
-                self.assertEqual(list(worker_scratch.iterdir()), [])
                 if "KSLIP_PARAM_ARTIFACT_DIR" in extra:
-                    [report] = artifact_dir.glob("bog-verify-*/result.json")
+                    report_root = Path(extra.get("EXPECTED_ARTIFACT_ROOT", artifact_dir))
+                    [report] = report_root.glob("bog-verify-*/result.json")
                     self.assertEqual(report.read_text(), selected)
+                    shutil.rmtree(report.parent)
+                self.assertEqual(list(worker_scratch.iterdir()), [])
 
     @unittest.skipUnless(shutil.which("kubectl") and shutil.which("jq"), "requires kubectl and jq")
     def test_bog84_o1_intake_job_patch_provisions_the_frozen_entry_point(self):
@@ -2341,6 +2351,27 @@ class JourneysTest(unittest.TestCase):
                     worker_layout=True, worker_root_env=f"{prefix}_PARAM_BOG84_WORKLOAD_ROOT",
                 )
 
+    def test_bog84_o4_uses_configured_worker_tree_when_default_mount_is_missing(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        missing_mount = Path(self.tmp.name).resolve() / "workload" / "scratch" / "absent"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+            worker_root_env="KSLIP_PARAM_BOG84_WORKLOAD_ROOT",
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(missing_mount),
+                     "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+        )
+
+    def test_bog84_o4_rejects_overlay_on_configured_worker_tree(self):
+        root = Path(self.tmp.name).resolve()
+        scratch = root / "scratch"
+        scratch.mkdir()
+        mount = root / "unmounted"
+        self.check_bog84_overlay_preflight(sorted(journeys.BOG84_O4_JOURNEYS), {
+            "KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_BOG84_WORKDIR": str(mount),
+            "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(root),
+        }, expected_overlay=scratch)
+
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
                                    standard_mount=False, fallback=None, worker_layout=False,
@@ -2470,7 +2501,8 @@ class JourneysTest(unittest.TestCase):
             comparator.touch(mode=0o755)
             env.update(BOG84_O4_WORKLOAD="",
                        TMPDIR="", TMP="", TEMP="", SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR="",
-                       KSLIP_PARAM_BOG84_CLICKHOUSE="", EXPECTED_CLICKHOUSE=str(comparator))
+                       KSLIP_PARAM_BOG84_CLICKHOUSE=(job_env or {}).get("KSLIP_PARAM_BOG84_CLICKHOUSE", ""),
+                       EXPECTED_CLICKHOUSE=str(comparator))
             if worker_root_env:
                 env[worker_root_env] = str(workload.parent)
         which = shutil.which

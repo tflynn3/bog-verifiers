@@ -106,6 +106,7 @@ for tool in git go grep python3 timeout; do
   command -v "$tool" >/dev/null || infra "missing verifier tool: $tool"
 done
 work=
+artifact_root=${SLIPWAY_PARAM_ARTIFACT_DIR:-}
 if [ "$profile" = journeys ]; then
   # A worker may expose qualified scratch without the controller's workload
   # alias. Stage checkout and build there as well as the individual journeys.
@@ -135,6 +136,11 @@ except ValueError:
 PY
     ); then
       export TMPDIR="$work" GOTMPDIR="$work"
+      worker_root=${SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT:-${KSLIP_PARAM_BOG84_WORKLOAD_ROOT:-${BOG84_WORKLOAD_ROOT:-}}}
+      if [ "$artifact_root" = /bog-workload ] && [ ! -e "$artifact_root" ] &&
+        [ -n "$worker_root" ] && [ "$worker_root/scratch" -ef "$(dirname -- "$work")" ]; then
+        artifact_root=$(dirname -- "$work")
+      fi
     else
       work=
     fi
@@ -165,8 +171,8 @@ finalize() {
     printf '%s\n' 'Bog verifier infrastructure error: cannot publish verifier report' >&2
     code=2
   fi
-  if [ -n "${SLIPWAY_PARAM_ARTIFACT_DIR:-}" ]; then
-    if destination=$(mktemp -d "$SLIPWAY_PARAM_ARTIFACT_DIR/bog-verify-XXXXXX") &&
+  if [ -n "$artifact_root" ]; then
+    if destination=$(mktemp -d "$artifact_root/bog-verify-XXXXXX") &&
        cp -R "$work/artifacts/." "$destination/"; then
       printf 'bog artifacts=%s\n' "$destination"
     else

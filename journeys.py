@@ -56,9 +56,13 @@ BOG84_WORKER_DENSITY = BOG84_WORKER_SCRATCH.with_name("density")
 BOG84_WORKER_CLICKHOUSE = BOG84_WORKER_SCRATCH.with_name("tools") / "clickhouse"
 
 
-def bog84_worker_path(env, default):
-    root = (env.get("SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT")
+def bog84_worker_root(env):
+    return (env.get("SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT")
             or env.get("KSLIP_PARAM_BOG84_WORKLOAD_ROOT") or env.get("BOG84_WORKLOAD_ROOT"))
+
+
+def bog84_worker_path(env, default):
+    root = bog84_worker_root(env)
     return Path(root) / default.relative_to(BOG84_WORKER_SCRATCH.parent) if root else default
 
 
@@ -173,6 +177,11 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # a mount of the entire claim. In the latter, only scratch is writable.
         if root in bog84_workload_roots(os.environ) and (root / "scratch").is_dir():
             roots.insert(0, root / "scratch")
+        # A Job may still carry the controller's default mount path when a
+        # workload tree was supplied at a different path. Try only that
+        # configured tree and only when the default mount is absent.
+        if root == BOG84_WORKLOAD_MOUNT and not root.exists() and bog84_worker_root(os.environ):
+            roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
     else:
         roots = []
         for mount in bog84_workload_roots(os.environ):
@@ -318,15 +327,19 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env.update(TMPDIR=tmp, GOTMPDIR=tmp)
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: qualification_host})
-        if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
-            value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
+        if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}:
+            clickhouse = "SLIPWAY_PARAM_BOG84_CLICKHOUSE"
+            value = os.environ.get(clickhouse) or os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
+            if (bog84_o4_search and value == "/bog-tools/clickhouse" and not Path(value).exists()
+                    and bog84_worker_root(os.environ)):
+                value = shutil.which(str(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))) or value
             if not value and not shutil.which("clickhouse"):
                 tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(os.environ)]
                 tools.append(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))
                 value = next((executable for path in tools if (executable := shutil.which(str(path)))), None)
-            if value:
+            if value and value != os.environ.get(clickhouse):
                 env = dict(os.environ if env is None else env)
-                env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] = value
+                env[clickhouse] = value
         if journey_id == BOG84_DENSITY:
             env = dict(os.environ if env is None else env)
             try:
