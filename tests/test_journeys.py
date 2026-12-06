@@ -135,7 +135,7 @@ class JourneysTest(unittest.TestCase):
             else:
                 _, checkout, work, sha, profile = sys.argv
                 assert profile == "journeys"
-                assert sha == os.environ["KSLIP_PARAM_COMMIT"]
+                assert sha == (os.environ.get("KSLIP_CANDIDATE_COMMIT") or os.environ["KSLIP_PARAM_COMMIT"])
                 assert os.environ["SLIPWAY_PARAM_JOURNEYS"] == os.environ["KSLIP_PARAM_JOURNEYS"]
                 assert (Path(checkout) / ".git").is_dir()
                 (Path(work) / "passed").write_text("smoke passed")
@@ -149,6 +149,10 @@ class JourneysTest(unittest.TestCase):
         for ids, extra in (
             ([journeys.BOG84_INTAKE], {}),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY], {}),
+            ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY],
+             {"KSLIP_REPOSITORY": str(repo), "KSLIP_CANDIDATE_BRANCH": "main",
+              "KSLIP_CANDIDATE_COMMIT": commit, "KSLIP_PARAM_REPOSITORY": str(base / "absent"),
+              "KSLIP_PARAM_BRANCH": "wrong", "KSLIP_PARAM_COMMIT": "0" * 40}),
             (sorted(journeys.BOG84_O4_JOURNEYS), {"KSLIP_PARAM_ARTIFACT_DIR": str(artifact_dir)}),
         ):
             with self.subTest(ids=ids):
@@ -157,7 +161,7 @@ class JourneysTest(unittest.TestCase):
                                       env=dict(env, KSLIP_PARAM_JOURNEYS=selected, **extra),
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                if extra:
+                if "KSLIP_PARAM_ARTIFACT_DIR" in extra:
                     [report] = artifact_dir.glob("bog-verify-*/result.json")
                     self.assertEqual(report.read_text(), selected)
 
@@ -1194,7 +1198,10 @@ class JourneysTest(unittest.TestCase):
         # Launch the frozen entry points with the inputs from the Pod template
         # accepted by the preflight, stopping at each workload's setup boundary.
         [effective] = requested_pod["spec"]["containers"]
-        effective_env = {item["name"]: item["value"] for item in effective["env"]}
+        # Managed Jobs supply kslip inputs. Exercise launches without relying
+        # on the extra aliases written by the standalone retry tool.
+        effective_env = {item["name"]: item["value"] for item in effective["env"]
+                         if not item["name"].startswith("SLIPWAY_")}
         old_limit = int(container["resources"]["limits"]["cpu"])
         cpu_limit = int(effective["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),

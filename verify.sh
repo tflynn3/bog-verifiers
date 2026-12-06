@@ -47,6 +47,12 @@ verifier_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || infra 'cannot loc
 repository=${SLIPWAY_REPOSITORY:-}
 branch=${SLIPWAY_CANDIDATE_BRANCH:-}
 expected=${SLIPWAY_CANDIDATE_COMMIT:-}
+if [ "$profile" = journeys ] && [ -z "$repository$branch$expected" ]; then
+  # Managed Jobs may invoke this entrypoint directly with a kslip source lease.
+  repository=${KSLIP_REPOSITORY:-}
+  branch=${KSLIP_CANDIDATE_BRANCH:-}
+  expected=${KSLIP_CANDIDATE_COMMIT:-}
+fi
 allow_ancestor=false
 factory_repository=http://bog-git.kagent.svc.cluster.local/bog.git
 # General verifier steps use Slipway parameters instead of a repository lease.
