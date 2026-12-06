@@ -344,6 +344,11 @@ class JourneysTest(unittest.TestCase):
                 "EXPECTED_VERIFIER_TMP": "1",
             }),
             (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "BOG84_O4_WORKLOAD": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
+                "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
                 "BOG84_O4_WORKLOAD": str(base / "missing"), "TMPDIR": str(artifact_dir),
                 "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
@@ -2228,6 +2233,16 @@ class JourneysTest(unittest.TestCase):
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
         )
 
+    def test_bog84_o4_enters_both_frozen_journeys_from_full_workload_mount(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for mount_alias in ("BOG84_O4_WORKLOAD", None):
+            with self.subTest(mount_alias=mount_alias):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),), native=native,
+                    selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+                    worker_root_env=mount_alias, standard_mount=mount_alias is None,
+                )
+
     def test_bog84_o4_reaches_workload_setup_with_explicit_ext4_and_no_workload_alias(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         self.check_bog84_workload_setup(
@@ -2409,10 +2424,11 @@ class JourneysTest(unittest.TestCase):
             comparator = workload.parent / "tools" / "clickhouse"
             comparator.parent.mkdir(exist_ok=True)
             comparator.touch(mode=0o755)
-            env[worker_root_env] = str(workload.parent)
             env.update(BOG84_O4_WORKLOAD="",
                        TMPDIR="", TMP="", TEMP="", SLIPWAY_PARAM_ARTIFACT_DIR="", KSLIP_PARAM_ARTIFACT_DIR="",
                        KSLIP_PARAM_BOG84_CLICKHOUSE="", EXPECTED_CLICKHOUSE=str(comparator))
+            if worker_root_env:
+                env[worker_root_env] = str(workload.parent)
         which = shutil.which
         comparator_lookup = (patch.object(shutil, "which", side_effect=lambda name, **kwargs: (
             None if name == "clickhouse" else which(name, **kwargs))) if worker_layout else nullcontext())
@@ -2433,8 +2449,9 @@ class JourneysTest(unittest.TestCase):
                 filesystem_probe = (nullcontext() if native and not (fallback or worker_layout) else
                                     patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
                 fallback_mount = patch.object(journeys, fallback, workload) if fallback else nullcontext()
+                mount = workload.parent if worker_layout else workload
                 with filesystem_probe, fallback_mount, comparator_lookup, patch.dict(os.environ, env), \
-                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", workload if standard_mount else workload / "absent"), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount if standard_mount else workload / "absent"), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \

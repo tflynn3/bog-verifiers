@@ -62,6 +62,11 @@ def bog84_worker_path(env, default):
     return Path(root) / default.relative_to(BOG84_WORKER_SCRATCH.parent) if root else default
 
 
+def bog84_workload_roots():
+    mount = os.environ.get(BOG84_O4_WORKLOAD_ENV)
+    return (Path(mount), BOG84_WORKLOAD_MOUNT) if mount else (BOG84_WORKLOAD_MOUNT,)
+
+
 def bog84_density_bundle(env):
     """Resolve and check the launch inputs without repeating the frozen SHA-256 check."""
     configured = env.get(BOG84_DENSITY_PARAM) or env.get("KSLIP_PARAM_BOG84_DENSITY")
@@ -162,9 +167,11 @@ def bog84_intake_workspace(work=None, *, staging=False):
         roots = [Path(configured)]
     else:
         roots = []
-        if mount := os.environ.get(BOG84_O4_WORKLOAD_ENV):
-            roots.append(Path(mount))
-        roots.append(BOG84_WORKLOAD_MOUNT)
+        for mount in bog84_workload_roots():
+            # A Job can mount the full provisioned tree or just its scratch subpath.
+            if (mount / "scratch").is_dir():
+                roots.append(mount / "scratch")
+            roots.append(mount)
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                      if os.environ.get(name))
@@ -295,7 +302,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
             if not value and not shutil.which("clickhouse"):
-                value = shutil.which(str(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE)))
+                tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots()]
+                tools.append(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))
+                value = next((executable for path in tools if (executable := shutil.which(str(path)))), None)
             if value:
                 env = dict(os.environ if env is None else env)
                 env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] = value

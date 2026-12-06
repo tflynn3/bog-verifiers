@@ -337,6 +337,11 @@ different path. When the provisioned tree is already visible inside the verifier
 at an alternate mount, set the workflow parameter `bog84_workload_root` to that
 path. The verifier discovers its `scratch` directory and `tools/clickhouse`
 there and qualifies scratch as writable ext4 before launching O4.
+For a direct launch with the whole provisioned tree mounted at `/bog-workload`
+or exposed through `BOG84_O4_WORKLOAD`, staging and both journeys use its
+`scratch` directory when it qualifies. O4/J2 can find the provisioned executable
+in `tools/clickhouse` on the same mount. Explicit workspace and comparator
+parameters take precedence.
 
 For a managed run, set `BOG84_KSLIP_IMAGE` to the published
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
