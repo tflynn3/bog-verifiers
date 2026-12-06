@@ -37,15 +37,19 @@ jobs:
         working-directory: upstream-kslip
         run: |
           git apply ../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
-          BOG84_O2_JOB_SPEC="$RUNNER_TEMP/bog84-o2-job.json" \
+          BOG84_O1_JOB_SPEC="$RUNNER_TEMP/bog84-o1-job.json" \
+            BOG84_O2_JOB_SPEC="$RUNNER_TEMP/bog84-o2-job.json" \
             BOG84_O4_JOB_SPEC="$RUNNER_TEMP/bog84-o4-job.json" \
             go test ./internal/workflow -run '^TestBog84VerifierJob' -count=1
-      - name: Exercise the frozen O2 and O4 entrypoints with repaired Job inputs
+      - name: Exercise the frozen O1, O2 and O4 entrypoints with generated Job inputs
         run: |
           command -v kubectl
           command -v jq
+          test -s "$RUNNER_TEMP/bog84-o1-job.json"
           test -s "$RUNNER_TEMP/bog84-o2-job.json"
           test -s "$RUNNER_TEMP/bog84-o4-job.json"
+          BOG84_O1_JOB_SPEC="$RUNNER_TEMP/bog84-o1-job.json" python3 -m unittest \
+            tests.test_journeys.JourneysTest.test_bog84_managed_o1_job_launches_frozen_entrypoint
           BOG84_O2_JOB_SPEC="$RUNNER_TEMP/bog84-o2-job.json" python3 -m unittest \
             tests.test_journeys.JourneysTest.test_bog84_managed_o2_job_launches_frozen_entrypoints
           BOG84_O4_JOB_SPEC="$RUNNER_TEMP/bog84-o4-job.json" python3 -m unittest \

@@ -167,9 +167,17 @@ hostname label, set `BOG84_O1_NODE` to that label for both preparation and
 preflight, and when rendering storage. This changes Kubernetes placement while
 keeping O1/J3's `bog-linux-01` benchmark profile.
 For managed Jobs, set `BOG84_WORKLOAD_NODE` to that label when rendering
-storage with `--storage-o1` and when running `--rollout` and `--preflight`.
-The rollout verifies the local claim on that worker and sets the controller
-image and workload hostname in the same Deployment update.
+storage with `--storage-o1` and when running `--rollout-o1` and
+`--preflight-o1-managed`. Both commands verify the local claim and check ext4
+scratch as UID 65532 over SSH. The rollout sets the controller image and
+workload hostname in the same Deployment update.
+
+```sh
+BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \
+  infrastructure/check_bog84_o4_job.sh --rollout-o1 kagent
+BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \
+  infrastructure/check_bog84_o4_job.sh --preflight-o1-managed kagent
+```
 
 Once the submitted retry is running, use the same Kubernetes context and
 `BOG84_O1_NODE` setting to check the actual Pod's placement, CPU affinity,

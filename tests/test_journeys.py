@@ -80,6 +80,31 @@ class JourneysTest(unittest.TestCase):
                 (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH], worker_layout=True,
             )
 
+    @unittest.skipUnless(os.environ.get("BOG84_O1_JOB_SPEC"), "requires the patched kslip Job builder output")
+    def test_bog84_managed_o1_job_launches_frozen_entrypoint(self):
+        source = Path(os.environ["BOG84_O1_JOB_SPEC"])
+        job = json.loads(source.read_text())
+        checker = ROOT / "infrastructure/check_bog84_o4_job.sh"
+        checked = subprocess.run([checker, "--manifest", source], capture_output=True, text=True, timeout=5)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+        [container] = job["spec"]["template"]["spec"]["containers"]
+        env = {item["name"]: item.get("value", "") for item in container["env"]}
+        ids, malformed = journeys.requested_journeys(env["KSLIP_PARAM_JOURNEYS"])
+        self.assertEqual(malformed, [])
+        self.assertEqual(ids, ["bog/8.4/O1/J1", "bog/8.4/O1/J2", journeys.BOG84_INTAKE])
+        self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+        self.assertEqual(env["TMPDIR"], "/bog-workload")
+        quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
+        self.check_bog84_workload_setup(((quota, 4),), selected_ids=[journeys.BOG84_INTAKE], job_env=env)
+
+        container["volumeMounts"] = []
+        invalid = Path(self.tmp.name) / "missing-scratch-mount.json"
+        invalid.write_text(json.dumps(job))
+        rejected = subprocess.run([checker, "--manifest", invalid], capture_output=True, text=True, timeout=5)
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("lacks Bog 8.4 benchmark provisioning", rejected.stderr)
+
     @unittest.skipUnless(os.environ.get("BOG84_O2_JOB_SPEC"), "requires the patched kslip Job builder output")
     def test_bog84_managed_o2_job_launches_frozen_entrypoints(self):
         source = Path(os.environ["BOG84_O2_JOB_SPEC"])
@@ -224,6 +249,14 @@ class JourneysTest(unittest.TestCase):
         artifact_dir.mkdir()
         for ids, extra in (
             ([journeys.BOG84_INTAKE], {}),
+            ([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload),
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_HOST": "gcp-us-central1", "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": "/tmp",
+            }),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY], {}),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY],
              {"KSLIP_REPOSITORY": str(repo), "KSLIP_CANDIDATE_BRANCH": "main",
@@ -1731,7 +1764,7 @@ class JourneysTest(unittest.TestCase):
             """))
         ssh.chmod(0o755)
         for image in ("", "registry.example/kslip:latest"):
-            for objective in ("o2", "o4"):
+            for objective in ("o1", "o2", "o4"):
                 with self.subTest(managed_preflight=objective, image=image):
                     calls.write_text("")
                     preflight = subprocess.run(
@@ -1783,8 +1816,14 @@ class JourneysTest(unittest.TestCase):
                     else:
                         self.assertIn("O2 rollout could not verify worker inputs", proc.stderr)
 
-        for action, ready, expected in (("rollout-o4", 2, 2), ("rollout-o4", 0, 0),
-                                        ("preflight-o4-managed", 0, 0)):
+        for action, worker_check, ready, expected in (
+            ("rollout-o1", "--check-scratch", 2, 2),
+            ("rollout-o1", "--check-scratch", 0, 0),
+            ("preflight-o1-managed", "--check-scratch", 0, 0),
+            ("rollout-o4", "--check-o4", 2, 2),
+            ("rollout-o4", "--check-o4", 0, 0),
+            ("preflight-o4-managed", "--check-o4", 0, 0),
+        ):
             with self.subTest(action=action, probe_status=ready):
                 calls.write_text("")
                 proc = subprocess.run([command[0], "--" + action, "kagent"],
@@ -1793,9 +1832,9 @@ class JourneysTest(unittest.TestCase):
                                       capture_output=True, text=True, timeout=5)
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
                 trace = calls.read_text()
-                self.assertIn("'--check-o4'", trace)
+                self.assertIn(f"'{worker_check}'", trace)
                 self.assertLess(trace.index("get pv "), trace.index("worker probe"))
-                if action == "rollout-o4" and not expected:
+                if action.startswith("rollout-") and not expected:
                     self.assertLess(trace.index("worker probe"), trace.index("patch deployment"))
                 else:
                     self.assertNotIn("patch deployment", trace)

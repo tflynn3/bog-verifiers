@@ -109,16 +109,20 @@ work=
 if [ "$profile" = journeys ]; then
   # A worker may expose qualified scratch without the controller's workload
   # alias. Stage checkout and build there as well as the individual journeys.
-  o4=false
+  local_benchmark=false
   if printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
     grep -Eq '(^|,)[[:space:]]*bog/8\.4/O4/J[12][[:space:]]*(,|$)'; then
-    o4=true
+    local_benchmark=true
+  elif [ "${SLIPWAY_PARAM_BOG84_HOST:-${KSLIP_PARAM_BOG84_HOST:-bog-linux-01}}" = bog-linux-01 ] &&
+    printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
+      grep -Eq '(^|,)[[:space:]]*bog/8\.4/O1/J3[[:space:]]*(,|$)'; then
+    local_benchmark=true
   fi
   scratch=${BOG84_O4_WORKLOAD:-}
-  if "$o4"; then
+  if "$local_benchmark"; then
     scratch=${SLIPWAY_PARAM_BOG84_WORKDIR:-${KSLIP_PARAM_BOG84_WORKDIR:-$scratch}}
   fi
-  if [ -n "$scratch" ] || "$o4"; then
+  if [ -n "$scratch" ] || "$local_benchmark"; then
     for root in "$scratch" /bog-workload "${TMPDIR:-}"; do
       [ -n "$root" ] && [ -d "$root" ] || continue
       [ "$(findmnt -n -o FSTYPE --target "$root" 2>/dev/null)" = ext4 ] || continue
