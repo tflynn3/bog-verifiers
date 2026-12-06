@@ -122,10 +122,14 @@ replaces a stale workspace override with the claim's mounted scratch root,
 then checks the destination Job, Pod, and worker before submission.
 
 If Kubernetes has already collected the failed Job, prepare the retry from the
-retained WorkflowRun's O1 step. This uses the recorded verifier image digest and
-the step's pinned repository inputs. The retained-run retry sets the workspace
-to the claim's mounted scratch root, `/bog-workload`, even if the failed step
-specified a stale workspace.
+retained WorkflowRun's O1 step. A rejected O1 step is also eligible when its
+diagnostic lists O1/J3 among the journeys that could not run. The retry still
+runs the full selection, including any sibling journeys that previously rejected.
+It uses the recorded verifier image digest and the step's pinned repository
+inputs. The retained-run retry sets the workspace to the claim's mounted scratch
+root, `/bog-workload`, even if the failed step specified a stale workspace.
+A retry prepared from a saved Job manifest also replaces any workspace under
+`/bog-workload/` with the mount root checked by worker preflight.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1-run kagent FAILED_WORKFLOWRUN o1 > retry.json

@@ -424,7 +424,14 @@ if [ -n "$prepare" ]; then
     if [ -n "$workflow_step" ]; then
         # WorkflowRun status retains the verifier digest after the Job is collected.
         run=$(kube -n "$source_namespace" get workflowrun -o json -- "$job") || exit 2
-        original=$(printf '%s\n' "$run" | jq -e --arg step "$workflow_step" '
+        original=$(printf '%s\n' "$run" | jq -e --arg step "$workflow_step" --arg prepare "$prepare" '
+            def retryable($attempt):
+                $attempt.outcome == "InfrastructureError" or
+                ($prepare == "o1" and $attempt.outcome == "Rejected" and
+                 # The aggregate exit remains a rejection when a sibling fails.
+                 # Only recover a rejected run if its summary lists J3 as unable to run.
+                 (($attempt.diagnostic // "") |
+                  test("; [0-9]+ journey\\(s\\) could not run: (bog/8\\.4/O1/J[12], )*bog/8\\.4/O1/J3(, bog/8\\.4/O1/J[12])*[[:space:]]*$")));
             .metadata as $meta |
             .spec as $spec |
             ([.status.steps[] | select(.name == $step)] | if length == 1 then .[0].verification else null end) as $status |
@@ -435,7 +442,7 @@ if [ -n "$prepare" ]; then
             if .kind == "WorkflowRun" and $spec.repositoryLease == null and
                ($source.inputsFrom // {} | length) == 0 and $source.verify.verifier == "bog-blackbox" and
                ($status.candidateCommit // "") == "" and
-               ($status.attempts[-1].outcome == "InfrastructureError") and
+               retryable($status.attempts[-1]) and
                ($status.image // "" | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
                ($params.REPOSITORY // "" | length) > 0 and ($params.BRANCH // "" | length) > 0 and
                ($params.COMMIT // "" | test("^[0-9a-f]{40}$")) and
@@ -531,7 +538,7 @@ if [ -n "$prepare" ]; then
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |
                  if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
-                    ($scratch == "" or ($prepare == "o2" and ($scratch | startswith("/bog-workload/")))) then
+                    ($scratch == "" or ($scratch | startswith("/bog-workload/"))) then
                      # The worker check qualifies the claim root, not stale child paths.
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
                  else set_param_aliases("BOG84_WORKDIR"; $scratch) end)

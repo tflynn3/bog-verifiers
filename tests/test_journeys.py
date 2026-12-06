@@ -570,6 +570,20 @@ class JourneysTest(unittest.TestCase):
         # after checking the replacement scratch directory on the worker.
         verification["image"] = container["image"]
         params["bog84_workdir"] = "/tmp/stale-overlay"
+        rejected = f"Bog {params['commit']} rejected in journeys (suites=1): "
+        for diagnostic in (rejected + "bog/8.4/O1/J3: expected intake floor; observed lower throughput",
+                           rejected + "bog/8.4/O1/J3: expected intake floor; observed lower throughput"
+                           "; 1 journey(s) could not run: bog/8.4/O1/J2\n"):
+            verification["attempts"] = [{"outcome": "Rejected", "diagnostic": diagnostic}]
+            workflow_file.write_text(json.dumps(workflow))
+            rejection = subprocess.run(recovered_command, env=workflow_env,
+                                       capture_output=True, text=True, timeout=5)
+            self.assertEqual((rejection.returncode, rejection.stdout), (2, ""))
+        verification["attempts"] = [{
+            "outcome": "Rejected",
+            "diagnostic": rejected + "bog/8.4/O1/J1: expected at least 25% of baseline local allocation"
+            "; 1 journey(s) could not run: bog/8.4/O1/J3\n",
+        }]
         workflow_file.write_text(json.dumps(workflow))
         ssh = base / "ssh"
         ssh.write_text(dedent("""\
@@ -745,7 +759,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
                 self.assertIn("mirror of the original verifier image digest", invalid.stderr)
 
-        for workdir in ("/tmp", "/bog-workload-old", "/bog-workload"):
+        for workdir in ("/tmp", "/bog-workload-old", "/bog-workload", "/bog-workload/stale"):
             with self.subTest(workdir=workdir):
                 container["env"] = [*inputs,
                                     {"name": "SLIPWAY_PARAM_BOG84_WORKDIR", "value": "/tmp/obsolete"},
@@ -753,11 +767,12 @@ class JourneysTest(unittest.TestCase):
                 manifest.write_text(json.dumps(failed_job))
                 override = subprocess.run([str(check), "--prepare-o1", str(manifest)],
                                           capture_output=True, text=True, timeout=5)
-                if workdir == "/bog-workload":
+                if workdir in ("/bog-workload", "/bog-workload/stale"):
                     self.assertEqual(override.returncode, 0, override.stderr)
                     entries = json.loads(override.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
                     env = {item["name"]: item["value"] for item in entries}
-                    self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], workdir)
+                    self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                    self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
                     self.check_bog84_workload_setup((("400000", 5),), selected_ids=[journeys.BOG84_INTAKE],
                                                    job_env=env)
                 else:
