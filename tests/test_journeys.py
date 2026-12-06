@@ -365,6 +365,12 @@ class JourneysTest(unittest.TestCase):
                 "EXPECTED_VERIFIER_TMP": "1",
             }),
             (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
+                "BOG84_O4_WORKLOAD": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
+                "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(worker_scratch),
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
                 "BOG84_O4_WORKLOAD": str(base / "missing"), "TMPDIR": str(artifact_dir),
                 "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
@@ -2380,6 +2386,21 @@ class JourneysTest(unittest.TestCase):
                      "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
         )
 
+    def test_bog84_o4_enters_frozen_journeys_when_default_claim_path_is_overlay(self):
+        overlay = Path(self.tmp.name).resolve() / "default-mount"
+        overlay.mkdir()
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for alias in ("BOG84_O4_WORKLOAD", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT"):
+            with self.subTest(alias=alias):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),), native=native,
+                    selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+                    worker_root_env=alias, default_mount=overlay,
+                    job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(overlay),
+                             "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+                )
+        self.assertEqual(list(overlay.iterdir()), [])
+
     def test_bog84_o4_rejects_overlay_on_configured_worker_tree(self):
         root = Path(self.tmp.name).resolve()
         scratch = root / "scratch"
@@ -2393,7 +2414,7 @@ class JourneysTest(unittest.TestCase):
     def check_bog84_workload_setup(self, cpu_cases, *, native=False, selected_ids=None, job_env=None,
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
                                    standard_mount=False, fallback=None, worker_layout=False,
-                                   worker_root_env="BOG84_WORKLOAD_ROOT"):
+                                   worker_root_env="BOG84_WORKLOAD_ROOT", default_mount=None):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -2543,9 +2564,10 @@ class JourneysTest(unittest.TestCase):
                 filesystem_probe = (nullcontext() if native and not (fallback or worker_layout) else
                                     patch.object(journeys.subprocess, "check_output", side_effect=filesystem))
                 fallback_mount = patch.object(journeys, fallback, workload) if fallback else nullcontext()
-                mount = workload.parent if worker_layout else workload
+                mount = ((workload.parent if worker_layout else workload) if standard_mount
+                         else (default_mount if default_mount is not None else workload / "absent"))
                 with filesystem_probe, fallback_mount, comparator_lookup, patch.dict(os.environ, env), \
-                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount if standard_mount else workload / "absent"), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", mount), \
                      patch.object(journeys.subprocess, "run", side_effect=start_child), \
                      patch.object(journeys, "load_registry", return_value=registry), \
                      patch.object(verify, "build", return_value=self.binary), \

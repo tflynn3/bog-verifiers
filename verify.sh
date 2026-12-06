@@ -136,9 +136,7 @@ except ValueError:
 PY
     ); then
       export TMPDIR="$work" GOTMPDIR="$work"
-      worker_root=${SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT:-${KSLIP_PARAM_BOG84_WORKLOAD_ROOT:-${BOG84_WORKLOAD_ROOT:-}}}
-      if [ "$artifact_root" = /bog-workload ] && [ ! -e "$artifact_root" ] &&
-        [ -n "$worker_root" ] && [ "$worker_root/scratch" -ef "$(dirname -- "$work")" ]; then
+      if [ "$artifact_root" = /bog-workload ]; then
         artifact_root=$(dirname -- "$work")
       fi
     else

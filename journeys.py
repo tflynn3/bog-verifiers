@@ -71,6 +71,16 @@ def bog84_workload_roots(env):
     return (Path(mount), BOG84_WORKLOAD_MOUNT) if mount else (BOG84_WORKLOAD_MOUNT,)
 
 
+def bog84_clickhouse_path(env, *, o4=False):
+    value = env.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE") or env.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
+    default_missing = o4 and value == "/bog-tools/clickhouse" and not Path(value).exists()
+    if default_missing or (not value and not shutil.which("clickhouse")):
+        tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(env)]
+        tools.append(bog84_worker_path(env, BOG84_WORKER_CLICKHOUSE))
+        return next((executable for path in tools if (executable := shutil.which(str(path)))), value)
+    return value
+
+
 def bog84_density_bundle(env):
     """Resolve and check the launch inputs without repeating the frozen SHA-256 check."""
     configured = env.get(BOG84_DENSITY_PARAM) or env.get("KSLIP_PARAM_BOG84_DENSITY")
@@ -172,17 +182,17 @@ def bog84_intake_workspace(work=None, *, staging=False):
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     workload_mounts = bog84_workload_roots(os.environ)
     mounts = [Path(configured)] if configured else workload_mounts
-    default_missing = configured and Path(configured) == BOG84_WORKLOAD_MOUNT and not BOG84_WORKLOAD_MOUNT.exists()
-    if default_missing:
-        # A Job can retain the controller's default path while exposing its
-        # provisioned volume under a different alias.
+    controller_default = configured and Path(configured) == BOG84_WORKLOAD_MOUNT
+    if controller_default:
+        # The default path can be absent or an overlay directory in the image
+        # when the provisioned volume is mounted under a different alias.
         mounts = (BOG84_WORKLOAD_MOUNT, *workload_mounts)
     roots = []
     for mount in mounts:
         if mount in workload_mounts and (mount / "scratch").is_dir():
             roots.append(mount / "scratch")
         roots.append(mount)
-    if default_missing and bog84_worker_root(os.environ):
+    if controller_default and bog84_worker_root(os.environ):
         roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
     if not configured:
         # Python only returns the first usable temp path, which can be on overlay.
@@ -330,14 +340,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: qualification_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}:
             clickhouse = "SLIPWAY_PARAM_BOG84_CLICKHOUSE"
-            value = os.environ.get(clickhouse) or os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
-            if (bog84_o4_search and value == "/bog-tools/clickhouse" and not Path(value).exists()
-                    and bog84_worker_root(os.environ)):
-                value = shutil.which(str(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))) or value
-            if not value and not shutil.which("clickhouse"):
-                tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(os.environ)]
-                tools.append(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))
-                value = next((executable for path in tools if (executable := shutil.which(str(path)))), None)
+            value = bog84_clickhouse_path(os.environ, o4=bog84_o4_search)
             if value and value != os.environ.get(clickhouse):
                 env = dict(os.environ if env is None else env)
                 env[clickhouse] = value

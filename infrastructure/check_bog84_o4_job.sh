@@ -857,7 +857,7 @@ sys.path.insert(0, "/verifier/journeys/8.4")
 sys.path.insert(0, "/verifier")
 from bench import FIXTURES, bundled, cpus, tool
 from journeys import (BOG84_DENSITY, BOG84_INTAKE, BOG84_RAW_SEARCH,
-                      bog84_density_bundle, bog84_intake_workspace)
+                      bog84_clickhouse_path, bog84_density_bundle, bog84_intake_workspace)
 
 if os.getuid() != 65532:
     raise RuntimeError("expected verifier UID 65532")
@@ -903,8 +903,8 @@ if BOG84_RAW_SEARCH in ids:
     if not fixture.is_file() or not os.access(fixture, os.R_OK):
         raise RuntimeError(f"missing or unreadable {BOG84_RAW_SEARCH} fixture: {fixture}")
 if ids & {"bog/8.4/O4/J2", BOG84_RAW_SEARCH}:
-    parameter = ("SLIPWAY_PARAM_BOG84_CLICKHOUSE" if os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE")
-                 else "KSLIP_PARAM_BOG84_CLICKHOUSE")
+    parameter = "SLIPWAY_PARAM_BOG84_CLICKHOUSE"
+    os.environ[parameter] = bog84_clickhouse_path(os.environ, o4="bog/8.4/O4/J2" in ids) or ""
     ch = tool("clickhouse", parameter)
     version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)
     if not re.search(r"\b26\.12\.1\.1370\b", version):
