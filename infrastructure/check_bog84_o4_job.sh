@@ -42,14 +42,14 @@ case "${1:-}" in
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
     repair_scratch=false
-    if [ "$objective" = o1 ]; then
+    if [ "$objective" = o1 ] || [ "$objective" = o4 ]; then
         claim=$(get_workload_claim "$destination") || exit 2
         phase=
         if [ -n "$claim" ]; then
             phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || exit 2
         fi
         if [ -z "$claim" ] || [ "$phase" = Pending ]; then
-            "$0" --provision-o1 "$destination" >&2 || exit 2
+            "$0" "--provision-$objective" "$destination" >&2 || exit 2
         else
             repair_scratch=true
         fi
@@ -111,7 +111,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--provision-o1|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--provision-o1|--provision-o4|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -127,7 +127,7 @@ case "$1" in
         job=
         ;;
     --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
-    --provision-o1) provision=true; storage=o1; standalone=true; namespace=$2; job= ;;
+    --provision-o1|--provision-o4) provision=true; storage=${1#--provision-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
     --preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed)
         managed=${1#--preflight-}; managed=${managed%-managed}; namespace=$2; job=
@@ -269,13 +269,12 @@ kube() {
 }
 
 check_worker_inputs() {
-    check=$1
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || return 2
     probe_host=$worker
     # O1's physical qualification host stays fixed when Kubernetes uses a
     # different hostname label for scheduling the Job and binding the claim.
     if [ "$selection" = o1 ]; then probe_host=bog-linux-01; fi
-    probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --arg check "$check" '
+    probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --arg check "$1" '
         ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $host, "BOG84_O2_NODE=" + $host,
          "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
         | @sh') || return 2
@@ -339,10 +338,10 @@ fi
 if "$provision"; then
     [ "$failed" -eq 0 ] || exit 2
     if [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
-        echo "Set BOG84_RETRY_WORKER_SSH to provision O1/J3 scratch on bog-linux-01" >&2
+        echo "Set BOG84_RETRY_WORKER_SSH to provision O${storage#o} scratch on $worker" >&2
         exit 2
     fi
-    objects=$("$0" --storage-o1 "$namespace") || exit 2
+    objects=$("$0" "--storage-$storage" "$namespace") || exit 2
     current_claim=$(get_workload_claim "$namespace") || exit 2
     if [ -n "$current_claim" ] && printf '%s\n' "$current_claim" | jq -e '.status.phase == "Pending"' >/dev/null; then
         # Complete an interrupted static binding without rewriting the existing claim.
@@ -874,12 +873,19 @@ if [ -n "$retry_preflight" ]; then
                 else "--check-scratch" end
             end
         ') || exit 2
-        if ! check_worker_inputs "$check" && ! {
-            # Direct O1 retries can repair a missing or unwritable scratch
-            # subdirectory after qualifying the existing claim and admitted mounts.
-            [ "$retry_preflight" = o1 ] && [ "${BOG84_RETRY_REPAIR_SCRATCH:-}" = true ] &&
+        if { [ "$retry_preflight" = o1 ] || [ "$retry_preflight" = o4 ]; } &&
+           [ "${BOG84_RETRY_REPAIR_SCRATCH:-}" = true ]; then
+            # Repair scratch only after checking the bound claim and admitted mounts.
+            # ClickHouse qualification still runs separately for O4/J2.
+            if ! check_worker_inputs --check-scratch && ! {
                 check_worker_inputs --scratch-only && check_worker_inputs --check-scratch
-        }; then
+            }; then
+                echo "O${retry_preflight#o} retry could not qualify ext4 scratch at $workload_root on $worker" >&2
+                exit 2
+            fi
+            if [ "$check" = --check-scratch ]; then check=; fi
+        fi
+        if [ -n "$check" ] && ! check_worker_inputs "$check"; then
             echo "O${retry_preflight#o} retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
             exit 2
         fi

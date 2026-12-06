@@ -1370,8 +1370,23 @@ class JourneysTest(unittest.TestCase):
                     cat "$WORKFLOW_RUN"
                     ;;
                 *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"workload-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
-                *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" -n benchmarks get pvc "*--ignore-not-found*)
+                    [ "${KUBECONFIG:-}" = destination-config ] || exit 96
+                    if [ -n "${INITIAL_CLAIM_STATE:-}" ] && [ ! -e "$STORAGE_APPLIED" ]; then
+                        printf '%s' "${PENDING_CLAIM:-}"
+                    else
+                        printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}'
+                    fi
+                    ;;
+                *" -n benchmarks get pvc "*)
+                    [ -z "${INITIAL_CLAIM_STATE:-}" ] || test -s "$STORAGE_APPLIED" || exit 95
+                    printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}'
+                    ;;
+                *" get pv bog-84-workload --ignore-not-found "*) ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" apply --dry-run=server -f -") cat > "$STORAGE_ADMISSION" ;;
+                *" apply -f -") cat > "$STORAGE_APPLIED" ;;
+                *" wait "*" pvc/bog-84-workload") test -s "$STORAGE_APPLIED" ;;
                 *" -n benchmarks get job o4-retry-test "*) cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks get pods "*) cat "$RUNNING_PODS" ;;
                 *" -n benchmarks exec running-o4 "*) printf '%s\\n' 'reached runtime probe' ;;
@@ -1682,7 +1697,7 @@ class JourneysTest(unittest.TestCase):
             done
             [ "$previous" = ops@benchmark-worker ] || exit 91
             case "$last" in
-                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*"'--check-o4'") ;;
+                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*) ;;
                 *) exit 92 ;;
             esac
             grep -q 'UID 65532 cannot create private scratch' || exit 93
@@ -1690,7 +1705,20 @@ class JourneysTest(unittest.TestCase):
                 echo '/data/bog-84/scratch is on overlay and requires ext4' >&2
                 exit 2
             }
-            echo 'worker scratch and comparator verified'
+            case "$last" in
+                *"'--scratch-only'")
+                    if [ -n "${INITIAL_CLAIM_STATE:-}" ]; then
+                        test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94
+                    elif [ -n "${REPAIRED_SCRATCH:-}" ]; then
+                        test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
+                        touch "$REPAIRED_SCRATCH"
+                    fi ;;
+                *"'--check-scratch'") test -z "${REPAIRED_SCRATCH:-}" || test -e "$REPAIRED_SCRATCH" ;;
+                *"'--check-o4'")
+                    [ "${CLICKHOUSE_OK:-yes}" = yes ] || exit 2
+                    echo 'worker scratch and comparator verified' ;;
+                *) exit 92 ;;
+            esac
             """))
         ssh.chmod(0o755)
         submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
@@ -1721,6 +1749,42 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(env, standalone_env(env))
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup((("100000", 4), (quota, 4)), selected_ids=ids, job_env=env)
+
+        storage_admission = source.parent / "storage-admission.json"
+        storage_applied = source.parent / "storage-applied.json"
+        pending_claim = dict(claim, status={"phase": "Pending"})
+        for state, initial, expected in (
+            ("missing", "", [volume, claim]),
+            ("pending", json.dumps(pending_claim), [volume]),
+        ):
+            with self.subTest(destination_claim=state):
+                bootstrap = dict(submit_env, INITIAL_CLAIM_STATE=state, PENDING_CLAIM=initial,
+                                 STORAGE_ADMISSION=str(storage_admission), STORAGE_APPLIED=str(storage_applied))
+                submitted = subprocess.run(submit, env=bootstrap, check=True,
+                                           capture_output=True, text=True, timeout=5)
+                self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
+                self.assertEqual(json.loads(storage_applied.read_text())["items"], expected)
+                self.assertEqual(storage_applied.read_text(), storage_admission.read_text())
+                [verifier] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+                self.check_bog84_workload_setup(
+                    (("400000", 4),), selected_ids=ids,
+                    job_env={entry["name"]: entry["value"] for entry in verifier["env"]},
+                )
+                for file in (submitted_file, storage_applied, storage_admission):
+                    file.unlink()
+
+        repaired_scratch = source.parent / "scratch-repaired"
+        pod_request.unlink()
+        repair_env = dict(submit_env, REPAIRED_SCRATCH=str(repaired_scratch))
+        bad_tool = subprocess.run(submit, env=dict(repair_env, CLICKHOUSE_OK="no"),
+                                  capture_output=True, text=True, timeout=5)
+        self.assertEqual((bad_tool.returncode, bad_tool.stdout), (2, ""))
+        self.assertIn("could not verify worker inputs", bad_tool.stderr)
+        self.assertTrue(repaired_scratch.exists())
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit, env=repair_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
+        submitted_file.unlink()
 
         for layer, file, changed in (
             ("Job", admitted_job, ("KSLIP_PARAM_COMMIT", "3" * 40)),
