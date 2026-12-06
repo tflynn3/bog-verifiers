@@ -2192,11 +2192,16 @@ class JourneysTest(unittest.TestCase):
                     exit
                     ;;
                 *"'--scratch-only'") touch "$REPAIRED_SCRATCH"; exit ;;
-                *"'--check-o2'") ;;
+                *"'--publish-density' '/srv/bog-84-workload/staged density'")
+                    [ "${PUBLISH_OK:-no}" = yes ] || exit 2
+                    touch "$PUBLISHED_DENSITY"
+                    exit
+                    ;;
+                *"'--check-o2'"|*"'--check-o2-j3'") ;;
                 *) exit 91 ;;
             esac
             [ "${SCRATCH_MISSING:-no}" = no ] || [ -f "$REPAIRED_SCRATCH" ] || exit 2
-            if [ "$DENSITY_READY" != yes ]; then
+            if [ "$DENSITY_READY" != yes ] && [ ! -f "$PUBLISHED_DENSITY" ]; then
                 echo "O2/J3 density bundle missing on worker" >&2
                 exit 2
             fi
@@ -2205,6 +2210,7 @@ class JourneysTest(unittest.TestCase):
         submit_env = dict(destination_env, SUBMITTED_JOB=str(submitted_file), WORKER_INPUT=str(worker_input),
                           BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
                           BOG84_RETRY_WORKER_SSH="ops@bench-worker", DENSITY_READY="yes",
+                          PUBLISHED_DENSITY=str(source.parent / "published-density"),
                           REPAIRED_SCRATCH=str(source.parent / "repaired-scratch"))
         unchecked = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
                                    capture_output=True, text=True, timeout=5)
@@ -2223,8 +2229,15 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("O2/J3 density bundle missing on worker", missing.stderr)
         self.assertFalse(submitted_file.exists())
         self.assertIn("bog84_check_density()", worker_input.read_text())
-        submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        staged = dict(submit_env, DENSITY_READY="no",
+                      BOG84_RETRY_DENSITY_SOURCE="/srv/bog-84-workload/staged density")
+        failed_publish = subprocess.run(submit, env=staged, capture_output=True, text=True, timeout=5)
+        self.assertEqual((failed_publish.returncode, failed_publish.stdout), (2, ""))
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit, env=dict(staged, PUBLISH_OK="yes"), check=True,
+                                   capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/recovered-o2\n")
+        Path(submit_env["PUBLISHED_DENSITY"]).unlink()
         submitted_job = json.loads(submitted_file.read_text())
         self.assertEqual(submitted_job, json.loads(portable.stdout))
 
@@ -2339,8 +2352,8 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("Running verifier Pod must preserve", probe.stderr)
                     self.assertNotIn("reached runtime probe", probe.stdout)
 
-        # Launch both frozen entry points after rebinding the retained worker inputs,
-        # stopping at each workload's setup boundary.
+        # Launch both frozen entry points using the Job submitted after staged
+        # density recovery, stopping at each workload's setup boundary.
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
         [submitted_verify] = submitted_job["spec"]["template"]["spec"]["containers"]
@@ -3777,18 +3790,36 @@ class JourneysTest(unittest.TestCase):
                                   capture_output=True, text=True, timeout=5)
         self.assertEqual(raw_only.returncode, 0, raw_only.stdout + raw_only.stderr)
         density = base / "density"
-        density.mkdir()
-        (density / "clp").mkdir()
+        density.mkdir()  # A failed Job may have caused kubelet to create an empty subPath.
+        staged = base / "staged density"
+        staged.mkdir()
+        (staged / "clp").mkdir()
         files = ("density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst")
         wire = b"fixture\n"
         for name in files:
-            (density / name).write_bytes(wire)
-        (density / "SHA256SUMS").write_text("".join(
+            (staged / name).write_bytes(wire)
+        (staged / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(wire).hexdigest()}  {name}\n" for name in files))
         # The SSH path streams both scripts into an empty working directory.
         streamed = (infra / "bog84_density_check.sh").read_text() + provisioner.read_text()
         remote_cwd = base / "remote"
         remote_cwd.mkdir()
+        publish = ["sh", "-s", "--", "--publish-density", str(staged)]
+        (staged / "density.ndjson").write_bytes(b"corrupt")
+        invalid = subprocess.run(publish, input=streamed, cwd=remote_cwd, env=env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(invalid.returncode, 2, invalid.stdout + invalid.stderr)
+        self.assertEqual(list(density.iterdir()), [])
+        (staged / "density.ndjson").write_bytes(wire)
+        published = subprocess.run(publish, input=streamed, cwd=remote_cwd, env=env,
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+        self.assertFalse(staged.exists())
+        shutil.copytree(density, staged)
+        occupied = subprocess.run(publish, input=streamed, cwd=remote_cwd, env=env,
+                                  capture_output=True, text=True, timeout=5)
+        self.assertEqual(occupied.returncode, 2, occupied.stdout + occupied.stderr)
+        self.assertTrue(staged.is_dir())
         ready = subprocess.run(["sh", "-s", "--", "--check-o2"], input=streamed, cwd=remote_cwd,
                                env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)

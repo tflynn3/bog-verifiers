@@ -7,7 +7,11 @@ fail() {
     exit 2
 }
 
-[ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o4|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
+if [ "${1:-}" = --publish-density ]; then
+    [ "$#" -eq 2 ] || fail "usage: $0 --publish-density STAGED_BUNDLE"
+else
+    [ "$#" -eq 1 ] || fail "usage: $0 {--scratch-only|--check-scratch|--check-o4|--check-o2|--check-o2-j2|--check-o2-j3|CLICKHOUSE_EXECUTABLE}"
+fi
 [ "$(id -u)" = 0 ] || fail "run as root on bog-linux-01"
 case "$1" in
     --check-o4) worker=${BOG84_WORKLOAD_NODE:-bog-linux-01} ;;
@@ -24,7 +28,7 @@ for path in "$root" "$root/scratch"; do
     [ ! -L "$path" ] || fail "$path is a symbolic link"
 done
 case "$1" in
-    --scratch-only|--check-scratch|--check-o2-j3) ;;
+    --scratch-only|--check-scratch|--check-o2-j3|--publish-density) ;;
     *) [ ! -L "$root/tools" ] || fail "$root/tools is a symbolic link" ;;
 esac
 
@@ -49,7 +53,40 @@ check_clickhouse() {
         fail "expected ClickHouse 26.12.1.1370, got $version"
 }
 
+load_density_check() {
+    # Remote preflight supplies this function before the script on stdin.
+    if ! command -v bog84_check_density >/dev/null 2>&1; then
+        . "$(dirname -- "$0")/bog84_density_check.sh"
+    fi
+}
+
 case "$1" in
+--publish-density)
+    source=$2
+    [ "$(dirname -- "$source")" = "$root" ] && [ -d "$source" ] && [ ! -L "$source" ] ||
+        fail "expected a staged bundle directory directly under $root"
+    case "${source##*/}" in
+        ''|.|..|scratch|tools|density) fail "expected a dedicated density staging directory" ;;
+    esac
+    require_ext4 "$root"
+    require_ext4 "$root/scratch"
+    check_scratch
+    load_density_check
+    bog84_check_density "$source" || exit 2
+    # Rename on the same filesystem. An empty kubelet subPath can be
+    # replaced atomically, while an occupied directory fails untouched.
+    python3 -B - "$source" "$root/density" <<'PY' || exit 2
+import os
+import sys
+
+try:
+    os.rename(sys.argv[1], sys.argv[2])
+except OSError as exc:
+    sys.exit(f"Cannot publish O2/J3 density bundle: {exc}")
+PY
+    printf 'Published verified O2/J3 density bundle at %s/density\n' "$root"
+    exit 0
+    ;;
 --check-scratch)
     require_ext4 "$root/scratch"
     check_scratch
@@ -57,17 +94,13 @@ case "$1" in
     exit 0
     ;;
 --check-o4|--check-o2|--check-o2-j2|--check-o2-j3)
-    infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     failed=0
     (require_ext4 "$root/scratch"; check_scratch) || failed=2
     if [ "$1" != --check-o2-j3 ]; then
         (check_clickhouse "$root/tools/clickhouse") || failed=2
     fi
     if [ "$1" != --check-o2-j2 ] && [ "$1" != --check-o4 ]; then
-        # Remote preflight supplies this function before the script on stdin.
-        if ! command -v bog84_check_density >/dev/null 2>&1; then
-            . "$infra/bog84_density_check.sh"
-        fi
+        load_density_check
         bog84_check_density "$root/density" || failed=2
     fi
     [ "$failed" -eq 0 ] || exit "$failed"

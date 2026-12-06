@@ -290,6 +290,13 @@ of the pinned executable on the worker if rollout or retry needs to install
 it. Provision the verified density bundle on the worker before rollout or
 retry using `provision_bog84_density.sh`.
 
+If an approved prebuilt bundle is already staged on the worker, set
+`BOG84_RETRY_DENSITY_SOURCE` to its absolute directory directly under
+`BOG84_WORKLOAD_ROOT`. During rollout or standalone retry preflight, a failed
+density check triggers checksum verification as UID 65532 and an atomic move
+into the claim's `density` directory. An empty kubelet subPath can be replaced.
+An occupied destination fails without replacing its contents.
+
 ```sh
 BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker_ssh" \
   infrastructure/check_bog84_o4_job.sh --rollout-o2 kagent

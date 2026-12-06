@@ -276,10 +276,10 @@ check_worker_inputs() {
     # O1's physical qualification host stays fixed when Kubernetes uses a
     # different hostname label for scheduling the Job and binding the claim.
     if [ "$selection" = o1 ]; then probe_host=bog-linux-01; fi
-    probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --arg check "$1" '
+    probe=$(jq -nr --arg host "$probe_host" --arg root "$workload_root" --args '
         ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $host, "BOG84_O2_NODE=" + $host,
-         "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--", $check]
-        | @sh') || return 2
+         "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "16s", "sh", "-s", "--"]
+        + $ARGS.positional | @sh' -- "$@") || return 2
     probe_script=$(cat "$infra/bog84_density_check.sh" "$infra/provision_bog84_o4.sh") || return 2
     printf '%s\n' "$probe_script" |
         ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
@@ -294,6 +294,14 @@ qualify_worker_scratch() {
 
 qualify_worker_inputs() {
     check_worker_inputs "$1" && return 0
+    case "$1" in
+        --check-o2|--check-o2-j3)
+            if [ -n "${BOG84_RETRY_DENSITY_SOURCE:-}" ] && ! check_worker_inputs --check-o2-j3; then
+                check_worker_inputs --publish-density "$BOG84_RETRY_DENSITY_SOURCE" || return 2
+                check_worker_inputs "$1" && return 0
+            fi
+            ;;
+    esac
     case "$1" in
         --check-o2|--check-o2-j2|--check-o4) [ -n "${2:-}" ] || return 2 ;;
         *) return 2 ;;
@@ -445,9 +453,11 @@ if [ -n "$managed" ]; then
         echo "$objective_label $operation could not qualify ext4 scratch at $workload_root on $worker" >&2
         failed=1
     elif [ "$failed" -eq 0 ] && ! {
-        tool_source=
-        if "$rollout"; then tool_source=${BOG84_RETRY_CLICKHOUSE_SOURCE:-}; fi
-        qualify_worker_inputs "$worker_check" "$tool_source"
+        if "$rollout"; then
+            qualify_worker_inputs "$worker_check" "${BOG84_RETRY_CLICKHOUSE_SOURCE:-}"
+        else
+            check_worker_inputs "$worker_check"
+        fi
     }; then
         echo "$objective_label $operation could not verify worker inputs at $workload_root on $worker" >&2
         failed=1
