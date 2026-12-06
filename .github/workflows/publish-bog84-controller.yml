@@ -37,11 +37,15 @@ jobs:
         working-directory: upstream-kslip
         run: |
           git apply ../infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch
-          go test ./internal/workflow -run '^TestBog84VerifierJob' -count=1
+          BOG84_O2_JOB_SPEC="$RUNNER_TEMP/bog84-o2-job.json" \
+            go test ./internal/workflow -run '^TestBog84VerifierJob' -count=1
       - name: Exercise the frozen O2 and O4 entrypoints with repaired Job inputs
         run: |
           command -v kubectl
           command -v jq
+          test -s "$RUNNER_TEMP/bog84-o2-job.json"
+          BOG84_O2_JOB_SPEC="$RUNNER_TEMP/bog84-o2-job.json" python3 -m unittest \
+            tests.test_journeys.JourneysTest.test_bog84_managed_o2_job_launches_frozen_entrypoints
           python3 -m unittest \
             tests.test_journeys.JourneysTest.test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys \
             tests.test_journeys.JourneysTest.test_bog84_o4_standalone_retry_launches_both_frozen_entry_points

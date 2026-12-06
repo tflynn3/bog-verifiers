@@ -80,6 +80,35 @@ class JourneysTest(unittest.TestCase):
                 (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH], worker_layout=True,
             )
 
+    @unittest.skipUnless(os.environ.get("BOG84_O2_JOB_SPEC"), "requires the patched kslip Job builder output")
+    def test_bog84_managed_o2_job_launches_frozen_entrypoints(self):
+        source = Path(os.environ["BOG84_O2_JOB_SPEC"])
+        job = json.loads(source.read_text())
+        checker = ROOT / "infrastructure/check_bog84_o4_job.sh"
+        command = [checker, "--manifest", source]
+        checked = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+        [container] = job["spec"]["template"]["spec"]["containers"]
+        env = {item["name"]: item.get("value", "") for item in container["env"]}
+        ids, malformed = journeys.requested_journeys(env["KSLIP_PARAM_JOURNEYS"])
+        self.assertEqual(malformed, [])
+        self.assertEqual(ids, ["bog/8.4/O2/J1", journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY])
+        quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
+        self.check_bog84_workload_setup((("100000", 4), (quota, 4)),
+                                        selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=env)
+        density, = (mount for mount in container["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
+        self.check_bog84_density_launch(job_env=env, bundle_subpath=density["subPath"])
+
+        # O2 benchmark workspace checks still apply when a release Job selects other objectives.
+        next(item for item in container["env"] if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] += ",bog/8.4/O3/J1"
+        next(item for item in container["env"] if item["name"] == "KSLIP_PARAM_BOG84_WORKDIR")["value"] = "/unmounted"
+        invalid = Path(self.tmp.name) / "mixed-job.json"
+        invalid.write_text(json.dumps(job))
+        rejected = subprocess.run([checker, "--manifest", invalid], capture_output=True, text=True, timeout=5)
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("O2 workspace override /unmounted", rejected.stderr)
+
     def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
         registry = journeys.load_registry(ROOT / "journeys")
         smoke = dedent("""\

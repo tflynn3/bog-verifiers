@@ -139,10 +139,12 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,181 @@
 +package workflow
 +
 +import (
++	"encoding/json"
++	"os"
 +	"slices"
 +	"strings"
 +	"testing"
@@ -211,7 +213,18 @@
 +			if tc.host != "" {
 +				params["bog84_host"] = tc.host
 +			}
-+			pod := state.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
++			job := state.verifierJob(step, &v1.WorkflowVerification{}, client.ObjectKey{Namespace: "kagent", Name: "bog84-smoke"}, 1800, params, nil, nil)
++			if output := os.Getenv("BOG84_O2_JOB_SPEC"); output != "" && tc.name == "combined O2" {
++				job.APIVersion, job.Kind = "batch/v1", "Job"
++				data, err := json.Marshal(job)
++				if err != nil {
++					t.Fatal(err)
++				}
++				if err := os.WriteFile(output, data, 0600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			pod := job.Spec.Template.Spec
 +			container := pod.Containers[0]
 +			request := container.Resources.Requests.Cpu().MilliValue()
 +			limit := container.Resources.Limits.Cpu().MilliValue()
@@ -292,7 +305,7 @@
 +	// Resolved parameters select the full O2 delivery profile.
 +	params := map[string]string{"mode": "journeys", "journeys": "bog/8.4/O2/J1,bog/8.4/O2/J2,bog/8.4/O2/J3"}
 +	evidence := &v1.WorkflowVerification{CandidateCommit: "candidate"}
-+	pod := state.verifierJob(step, evidence, client.ObjectKey{}, 1800, params, nil, nil).Spec.Template.Spec
++	pod := state.verifierJob(step, evidence, client.ObjectKey{Namespace: "kagent", Name: "bog84-smoke"}, 1800, params, nil, nil).Spec.Template.Spec
 +	if len(pod.InitContainers) != 1 {
 +		t.Fatalf("expected a source fetch init container, got %d", len(pod.InitContainers))
 +	}
