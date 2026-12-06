@@ -221,7 +221,11 @@ def bog84_mounted_workload(env, relative):
         # above the container name and mount index instead of at its leaf.
         named_subpath = (target.name.isdecimal() and
                          target.parts[-4:-1] == ("volume-subpaths", "bog-84-workload", "verify"))
-        if named_subpath and root == Path("/", workload_input.parts[0]):
+        if named_subpath and root == Path("/"):
+            # A local claim backed by the filesystem root may expose its
+            # entire tree through the named bind.
+            yield target / workload_input
+        elif named_subpath and root == Path("/", workload_input.parts[0]):
             yield target.joinpath(*workload_input.parts[1:])
         elif target.name == worker_root.name:
             if root == Path("/") and (target / relative).exists():

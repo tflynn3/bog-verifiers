@@ -182,6 +182,32 @@ class JourneysTest(unittest.TestCase):
                          "EXPECTED_CLICKHOUSE": str(clickhouse)},
             )
 
+    def test_bog84_o4_launches_from_full_claim_at_kubelet_subpath(self):
+        root = Path(self.tmp.name).resolve()
+        subpaths = root / "volume-subpaths"
+        claim = subpaths / "bog-84-workload" / "verify" / "0"
+        unrelated = subpaths / "other-volume" / "verify" / "0"
+        scratch = claim / "scratch"
+        clickhouse = claim / "tools" / "clickhouse"
+        for target in (unrelated, claim):
+            (target / "scratch").mkdir(parents=True)
+            (target / "tools").mkdir()
+            (target / "tools" / "clickhouse").touch(mode=0o755)
+        mountinfo = root / "mountinfo"
+        mountinfo.write_text(
+            f"31 22 8:1 / {unrelated} rw - ext4 /dev/sda1 rw\n"
+            f"32 22 8:2 / {claim} rw - ext4 /dev/sda2 rw\n"
+        )
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), workload=scratch,
+                default_mount=root / "unmounted", worker_root_env=None,
+                job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload/retired",
+                         "EXPECTED_CLICKHOUSE": str(clickhouse)},
+            )
+
     def test_bog84_local_intake_uses_claim_below_separate_ext4_ancestor(self):
         root = Path(self.tmp.name).resolve()
         mountinfo = root / "mountinfo"
