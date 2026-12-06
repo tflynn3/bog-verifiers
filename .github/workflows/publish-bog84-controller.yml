@@ -55,6 +55,7 @@ jobs:
           BOG84_O4_JOB_SPEC="$RUNNER_TEMP/bog84-o4-job.json" python3 -m unittest \
             tests.test_journeys.JourneysTest.test_bog84_managed_o4_job_launches_frozen_entrypoints
           python3 -m unittest \
+            tests.test_journeys.JourneysTest.test_bog84_o1_intake_job_patch_provisions_the_frozen_entry_point \
             tests.test_journeys.JourneysTest.test_bog84_o2_standalone_job_preserves_inputs_and_provisions_both_journeys \
             tests.test_journeys.JourneysTest.test_bog84_o4_standalone_retry_launches_both_frozen_entry_points
       # The upstream Dockerfile cross-compiles Go, then runs apt-get on the target platform.

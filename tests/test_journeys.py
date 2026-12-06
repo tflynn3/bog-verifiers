@@ -998,9 +998,10 @@ class JourneysTest(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
         self.assertEqual(wrong_root.returncode, 2, wrong_root.stdout)
         self.assertIn(f"must bind local storage at /srv/bog-84-workload on {worker}", wrong_root.stderr)
-        checked = subprocess.run(preflight, env=destination_env, check=True,
-                                 capture_output=True, text=True, timeout=5)
-        self.assertIn("O1 retry admission", checked.stdout)
+        unchecked = subprocess.run(preflight, env=dict(destination_env, BOG84_RETRY_WORKER_SSH=""),
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual((unchecked.returncode, unchecked.stdout), (2, ""))
+        self.assertIn("verify O1/J3 ext4 scratch as UID 65532", unchecked.stderr)
         requested_pod = json.loads(pod_request.read_text())
         self.assertEqual(requested_pod["spec"]["containers"][0]["volumeMounts"],
                          target_container["volumeMounts"])
@@ -1058,6 +1059,14 @@ class JourneysTest(unittest.TestCase):
             }
             """))
         ssh.chmod(0o755)
+        worker_env = dict(destination_env, BOG84_RETRY_WORKER_SSH="ops@benchmark-worker")
+        overlay = subprocess.run(preflight, env=dict(worker_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((overlay.returncode, overlay.stdout), (2, ""))
+        self.assertIn("worker scratch is on overlay", overlay.stderr)
+        checked = subprocess.run(preflight, env=worker_env, check=True,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("O1 retry admission", checked.stdout)
         provision = [str(check), "--provision-o1", "benchmarks"]
         storage_admission = base / "storage-admission.json"
         storage_applied = base / "storage-applied.json"

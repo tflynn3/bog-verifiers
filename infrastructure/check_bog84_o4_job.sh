@@ -888,6 +888,10 @@ if [ -n "$retry_preflight" ]; then
         echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys and pinned benchmark inputs, UID/GID 65532 and four-CPU benchmark provisioning" >&2
         exit 2
     fi
+    if [ "$retry_preflight" = o1 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        echo 'Set BOG84_RETRY_WORKER_SSH to verify O1/J3 ext4 scratch as UID 65532 before submission' >&2
+        exit 2
+    fi
     if [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
         # A Bound claim and admitted mounts do not prove that the host path
         # exists on ext4 or is writable by the verifier's numeric identity.

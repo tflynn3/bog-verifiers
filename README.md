@@ -137,7 +137,8 @@ Job and check the destination cluster, run
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
-infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
+BOG84_RETRY_WORKER_SSH=ops@benchmark-worker \
+  infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
 ```
 
 To submit directly from an existing Job, run
@@ -201,7 +202,7 @@ BOG84_RETRY_NAMESPACE=benchmarks BOG84_RETRY_REPOSITORY=https://git.example/bog.
   infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
 infrastructure/check_bog84_o4_job.sh --storage-o1 benchmarks > workload.json
 kubectl --kubeconfig /path/to/benchmark.kubeconfig apply -f workload.json
-KUBECONFIG=/path/to/benchmark.kubeconfig \
+KUBECONFIG=/path/to/benchmark.kubeconfig BOG84_RETRY_WORKER_SSH=ops@benchmark-worker \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
@@ -210,9 +211,9 @@ workspace and verifier artifacts. This replaces any artifact directory retained
 from the source Job. Preflight checks the destination worker and local claim. It uses
 server-side dry-run for both the Job and its
 verifier Pod to check that admission preserves the scratch mount, temporary
-directory, and four-CPU configuration. On the worker, run
-`sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that
-UID 65532 can create private scratch on ext4 before submitting the prepared Job.
+directory, and four-CPU configuration. It then uses
+`BOG84_RETRY_WORKER_SSH` to verify that UID 65532 can create private
+scratch on ext4 before submitting the prepared Job.
 If the qualified `bog-linux-01` host is registered under another Kubernetes
 hostname label, set `BOG84_O1_NODE` to that label for both preparation and
 preflight, and when rendering storage. Point `BOG84_RETRY_WORKER_SSH` at the

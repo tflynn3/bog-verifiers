@@ -350,7 +350,8 @@ def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
                        "run with --prepare-o4-run and --preflight-o4 on the benchmark cluster")
     if journey_id == BOG84_INTAKE:
         diagnostic += ("; for an unmounted managed Job, use infrastructure/check_bog84_o4_job.sh "
-                       "--prepare-o1-run and --preflight-o1 on a worker with four CPUs and the bound ext4 claim")
+                       "--prepare-o1-run and --preflight-o1 with BOG84_RETRY_WORKER_SSH on a cluster "
+                       "with the four-CPU worker and bound ext4 claim")
     return f"{diagnostic}; {exc}"
 
 
