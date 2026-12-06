@@ -1268,7 +1268,10 @@ class JourneysTest(unittest.TestCase):
         kubectl.write_text(dedent("""\
             #!/bin/sh
             case "$*" in
-                "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- archive-o2"|"--request-timeout=5s -n kagent get job archive-o2 -o json")
+                    [ "$KUBECONFIG" != destination-config ] || exit 93
+                    cat "$FAILED_JOB"
+                    ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- expired-o2") cat "$WORKFLOW_RUN" ;;
                 *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
@@ -1529,6 +1532,32 @@ class JourneysTest(unittest.TestCase):
         submitted_job = json.loads(submitted_file.read_text())
         self.assertEqual(submitted_job, json.loads(portable.stdout))
 
+        retry_job = [checker, "--retry-o2-job", "kagent", "archive-o2", "benchmarks"]
+        submitted_file.unlink()
+        missing = subprocess.run(retry_job, env=dict(submit_env, DENSITY_READY="no"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("O2/J3 density bundle missing on worker", missing.stderr)
+        self.assertFalse(submitted_file.exists())
+        throttled = json.loads(admitted_pod.read_text())
+        throttled["spec"]["containers"][0]["resources"]["limits"]["cpu"] = "1"
+        admitted_pod.write_text(json.dumps(throttled))
+        blocked = subprocess.run(retry_job, env=submit_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("O2 retry Pod admission", blocked.stderr)
+        self.assertFalse(submitted_file.exists())
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
+        submitted = subprocess.run(retry_job, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/recovered-o2\n")
+        recovered = json.loads(submitted_file.read_text())
+        recovered_pod = recovered["spec"]["template"]["spec"]
+        [recovered_verify] = recovered_pod["containers"]
+        recovered_env = {item["name"]: item["value"] for item in recovered_verify["env"]}
+        self.assertEqual(recovered_env, portable_inputs)
+        self.assertEqual(recovered_verify["image"], mirror)
+        self.assertEqual(recovered_pod["initContainers"], pod["initContainers"])
+        self.assertEqual(recovered["spec"]["template"]["metadata"]["labels"], {"keep": "true"})
+
         attempts[0]["outcome"] = "Rejected"
         workflow_file.write_text(json.dumps(workflow))
         rejected = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
@@ -1577,17 +1606,16 @@ class JourneysTest(unittest.TestCase):
 
         # Launch the frozen entry points with the submitted Job's inputs,
         # stopping at each workload's setup boundary.
-        [effective] = submitted_job["spec"]["template"]["spec"]["containers"]
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
-        effective_env = {item["name"]: item["value"] for item in effective["env"]
-                         if not item["name"].startswith("SLIPWAY_")}
+        effective_env = {name: value for name, value in recovered_env.items()
+                         if not name.startswith("SLIPWAY_")}
         old_limit = int(container["resources"]["limits"]["cpu"])
-        cpu_limit = int(effective["resources"]["limits"]["cpu"])
+        cpu_limit = int(recovered_verify["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
                                          (str(cpu_limit * 100000), cpu_limit)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=effective_env)
-        density_mount, = (mount for mount in effective["volumeMounts"]
+        density_mount, = (mount for mount in recovered_verify["volumeMounts"]
                           if mount["mountPath"] == "/fixtures/density")
         self.check_bog84_density_launch(job_env=effective_env, bundle_subpath=density_mount["subPath"],
                                         provision=True)

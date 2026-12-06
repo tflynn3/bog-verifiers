@@ -3,7 +3,7 @@
 set -eu
 
 case "${1:-}" in
---retry-o1-job|--retry-o1-run|--retry-o2-run|--retry-o4-job|--retry-o4-run)
+--retry-o1-job|--retry-o1-run|--retry-o2-job|--retry-o2-run|--retry-o4-job|--retry-o4-run)
     objective=${1#--retry-}
     objective=${objective%-*}
     if [ "$1" = "--retry-$objective-job" ]; then
@@ -714,6 +714,7 @@ if ! qualified_job "$job_spec"; then
         param($env; "MODE") == "journeys" and o2_retry(journeys($env))
     ' >/dev/null; then
         echo "To prepare a standalone O2 retry on a qualified cluster, run $0 --prepare-o2 $namespace $job" >&2
+        echo "To preflight and submit it, run $0 --retry-o2-job $namespace $job DESTINATION_NAMESPACE" >&2
     fi
     if ! "$manifest" && [ -z "$retry_preflight" ] && printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params as $env |

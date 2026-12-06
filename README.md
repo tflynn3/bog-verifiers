@@ -272,6 +272,12 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o2 benchmarks retry.json
 ```
 
+To prepare, preflight and submit directly from the retained Job, run
+`infrastructure/check_bog84_o4_job.sh --retry-o2-job kagent FAILED_JOB benchmarks`.
+Keep `KUBECONFIG` pointed at the source cluster and set `BOG84_RETRY_KUBECONFIG`
+for the destination cluster. Set `BOG84_RETRY_WORKER_SSH` to the qualified
+worker so preflight can check scratch and the selected fixtures as UID 65532.
+
 If the failed Job has been collected, prepare the retry from the retained
 WorkflowRun and its O2 step. Recovery requires an infrastructure-error attempt,
 a digest-pinned verifier image, a static repository, branch and full commit SHA,
