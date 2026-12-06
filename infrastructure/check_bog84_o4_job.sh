@@ -574,7 +574,7 @@ if [ -n "$prepare" ]; then
                     ($tool == "" or $tool == "/bog-tools/clickhouse" or
                      $tool == "/bog-workload/tools/clickhouse" or
                      $tool == "/srv/bog-84-workload/tools/clickhouse" or
-                     ($prepare == "o2" and $tool == ($source_root + "/tools/clickhouse"))) then
+                     $tool == ($source_root + "/tools/clickhouse")) then
                      mount("/bog-tools"; "tools") |
                      set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")
                  else . end |
@@ -586,10 +586,10 @@ if [ -n "$prepare" ]; then
                      set_param($env; "BOG84_DENSITY"; "/fixtures/density")
                  else . end)
         else . end |
-        if $prepare == "o2" then
+        if $prepare == "o2" or $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env | journeys($env) as $ids |
-                 if ($ids | index("bog/8.4/O2/J2")) then
+                 if ($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2")) then
                      set_param_aliases("BOG84_CLICKHOUSE"; param($env; "BOG84_CLICKHOUSE"))
                  else . end |
                  if ($ids | index("bog/8.4/O2/J3")) then

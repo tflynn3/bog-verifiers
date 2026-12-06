@@ -1504,12 +1504,15 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
         self.assertIn("O4/J1 requires BOG84_HOST=bog-linux-01", blocked.stderr)
 
+        source_workload = "/data/source-claim"
         for selected, tool_override, expected_tool_mount in (
             (ids[0], "", False), (ids[1], "/custom/clickhouse", False), (ids[1], "", True),
             (",".join(ids), "/srv/bog-84-workload/tools/clickhouse", True),
+            (",".join(ids), f"{source_workload}/tools/clickhouse", True),
         ):
             with self.subTest(journey=selected, tool_override=tool_override):
-                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_CLICKHOUSE=tool_override)
+                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_CLICKHOUSE=tool_override,
+                              BOG84_WORKLOAD_ROOT=source_workload)
                 verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
                 source.write_text(json.dumps(job))
                 proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
@@ -1517,6 +1520,7 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(any(mount["mountPath"] == "/bog-tools" for mount in container["volumeMounts"]),
                                  expected_tool_mount)
                 env = {item["name"]: item["value"] for item in container["env"]}
+                self.assertNotIn("BOG84_WORKLOAD_ROOT", env)
                 self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
                 self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
                 self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"],
@@ -1531,8 +1535,9 @@ class JourneysTest(unittest.TestCase):
         # using the resources and environment carried in the rebuilt manifest.
         params = {"mode": "journeys", "journeys": ",".join(ids), "branch": "main",
                   "repository": inputs["KSLIP_PARAM_REPOSITORY"], "commit": inputs["KSLIP_PARAM_COMMIT"],
-                  "bog84_workdir": "/bog-workload/scratch",
-                  "bog84_clickhouse": "/bog-workload/tools/clickhouse"}
+                  "bog84_workload_root": source_workload,
+                  "bog84_workdir": f"{source_workload}/scratch",
+                  "bog84_clickhouse": f"{source_workload}/tools/clickhouse"}
         verification = {"image": verify_container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
         workflow = {
             "kind": "WorkflowRun", "metadata": {"name": "o4-expired", "namespace": "kagent"},
@@ -1602,6 +1607,8 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(env["KSLIP_PARAM_COMMIT"], params["commit"])
         self.assertEqual(env["KSLIP_PARAM_BRANCH"], params["branch"])
         self.assertEqual(env["KSLIP_PARAM_REPOSITORY"], repository)
+        self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"], "/bog-tools/clickhouse")
+        self.assertNotIn("KSLIP_PARAM_BOG84_WORKLOAD_ROOT", env)
         self.assertEqual(env, standalone_env(env))
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup((("100000", 4), (quota, 4)), selected_ids=ids, job_env=env)

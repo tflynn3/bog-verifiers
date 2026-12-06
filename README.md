@@ -426,7 +426,9 @@ the benchmark cluster. Set `BOG84_RETRY_REPOSITORY` when the destination
 cannot reach the original Git endpoint. Set `BOG84_RETRY_IMAGE` to a
 destination-accessible mirror at the original verifier image digest if the
 image is only loaded in the source cluster. The ClickHouse mount is still added
-for O4/J2 when it uses the provisioned comparator.
+for O4/J2 when it uses the provisioned comparator. If the source Job used a
+relocated workload root, preparation rebinds its `tools/clickhouse` path to
+`/bog-tools/clickhouse` on the destination claim.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \
