@@ -473,6 +473,13 @@ after Job and Pod admission checks. The worker probe checks the local volume's
 `scratch` directory for ext4 and tests private directory creation as UID 65532.
 It also checks the pinned ClickHouse executable when O4/J2 uses the workload
 claim's comparator.
+If that check fails because the worker has no usable ClickHouse, set
+`BOG84_RETRY_CLICKHOUSE_SOURCE` to the absolute path of an existing
+ClickHouse 26.12.1.1370 executable on the destination worker. The O4 retry,
+`--preflight-o4` with worker SSH, and `--rollout-o4` can install it into the
+claim after checking ext4 scratch as UID 65532. The worker validates the
+staged executable before publishing it and checks the installed copy before
+the retry or rollout proceeds.
 
 The server-side dry runs check the admitted Job and Pod for the workload
 mount, four-CPU allocation and verifier identity before any workload starts.

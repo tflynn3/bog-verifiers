@@ -1714,8 +1714,13 @@ class JourneysTest(unittest.TestCase):
                         touch "$REPAIRED_SCRATCH"
                     fi ;;
                 *"'--check-scratch'") test -z "${REPAIRED_SCRATCH:-}" || test -e "$REPAIRED_SCRATCH" ;;
+                *"'/opt/benchmark tools/clickhouse'")
+                    test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
+                    [ "${SOURCE_VERSION_OK:-yes}" = yes ] || exit 2
+                    touch "$INSTALLED_CLICKHOUSE" ;;
                 *"'--check-o4'")
-                    [ "${CLICKHOUSE_OK:-yes}" = yes ] || exit 2
+                    [ "${CLICKHOUSE_OK:-yes}" = yes ] ||
+                        { [ -n "${INSTALLED_CLICKHOUSE:-}" ] && test -e "$INSTALLED_CLICKHOUSE"; } || exit 2
                     echo 'worker scratch and comparator verified' ;;
                 *) exit 92 ;;
             esac
@@ -1782,8 +1787,23 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("could not verify worker inputs", bad_tool.stderr)
         self.assertTrue(repaired_scratch.exists())
         self.assertFalse(submitted_file.exists())
-        submitted = subprocess.run(submit, env=repair_env, check=True, capture_output=True, text=True, timeout=5)
+
+        installed = source.parent / "clickhouse-installed"
+        install_env = dict(repair_env, CLICKHOUSE_OK="no", INSTALLED_CLICKHOUSE=str(installed),
+                           BOG84_RETRY_CLICKHOUSE_SOURCE="/opt/benchmark tools/clickhouse")
+        invalid_tool = subprocess.run(submit, env=dict(install_env, SOURCE_VERSION_OK="no"),
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual((invalid_tool.returncode, invalid_tool.stdout), (2, ""))
+        self.assertFalse(installed.exists())
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit, env=install_env, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
+        self.assertTrue(installed.exists())
+        [verifier] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=ids,
+            job_env={entry["name"]: entry["value"] for entry in verifier["env"]},
+        )
         submitted_file.unlink()
 
         for layer, file, changed in (

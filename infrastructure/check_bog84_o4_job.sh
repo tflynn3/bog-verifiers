@@ -292,6 +292,20 @@ qualify_worker_scratch() {
     }
 }
 
+qualify_worker_inputs() {
+    check_worker_inputs "$1" && return 0
+    [ "$1" = --check-o4 ] && [ -n "${2:-}" ] || return 2
+    case "$2" in
+        /*) ;;
+        *) echo "BOG84_RETRY_CLICKHOUSE_SOURCE must be an absolute path on the workload worker" >&2; return 2 ;;
+    esac
+    # Only install a comparator on qualified scratch, and recheck the
+    # destination executable before allowing rollout or submission.
+    check_worker_inputs --check-scratch &&
+        check_worker_inputs "$2" &&
+        check_worker_inputs --check-o4
+}
+
 same_retry_inputs() {
     printf '%s\n' "$1" "$2" | jq -es --arg retry "$selection" "$journey_params"'
         map(.spec.template.spec.containers[] | select(.name == "verify") |
@@ -425,7 +439,11 @@ if [ -n "$managed" ]; then
     elif [ "$failed" -eq 0 ] && "$repair_scratch" && ! qualify_worker_scratch; then
         echo "$objective_label $operation could not qualify ext4 scratch at $workload_root on $worker" >&2
         failed=1
-    elif [ "$failed" -eq 0 ] && ! check_worker_inputs "$worker_check"; then
+    elif [ "$failed" -eq 0 ] && ! {
+        tool_source=
+        if "$rollout"; then tool_source=${BOG84_RETRY_CLICKHOUSE_SOURCE:-}; fi
+        qualify_worker_inputs "$worker_check" "$tool_source"
+    }; then
         echo "$objective_label $operation could not verify worker inputs at $workload_root on $worker" >&2
         failed=1
     fi
@@ -898,7 +916,7 @@ if [ -n "$retry_preflight" ]; then
             fi
             if [ "$check" = --check-scratch ]; then check=; fi
         fi
-        if [ -n "$check" ] && ! check_worker_inputs "$check"; then
+        if [ -n "$check" ] && ! qualify_worker_inputs "$check" "${BOG84_RETRY_CLICKHOUSE_SOURCE:-}"; then
             echo "O${retry_preflight#o} retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
             exit 2
         fi
