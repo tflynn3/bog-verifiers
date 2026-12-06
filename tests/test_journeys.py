@@ -74,18 +74,10 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": ""}, standard_mount=True,
         )
 
-    def test_bog84_o2_j2_launches_with_clickhouse_from_provisioned_worker(self):
-        root = Path(self.tmp.name).resolve()
-        clickhouse = root / "tools" / "clickhouse"
-        clickhouse.parent.mkdir()
-        clickhouse.write_text("#!/bin/sh\nexit 0\n")
-        clickhouse.chmod(0o755)
-        with patch.object(journeys.shutil, "which", side_effect=lambda name: str(clickhouse)
-                          if name == str(clickhouse) else None):
+    def test_bog84_o2_j2_uses_provisioned_worker_scratch_and_clickhouse(self):
+        with patch.object(journeys, "BOG84_WORKLOAD_MOUNT", Path(self.tmp.name) / "unmounted"):
             self.check_bog84_workload_setup(
-                (("400000", 4),), selected_ids=[journeys.BOG84_RAW_SEARCH],
-                job_env={"KSLIP_PARAM_BOG84_CLICKHOUSE": "", "BOG84_WORKLOAD_ROOT": str(root),
-                         "EXPECTED_CLICKHOUSE": str(clickhouse)},
+                (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH], worker_layout=True,
             )
 
     def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
@@ -1630,6 +1622,16 @@ class JourneysTest(unittest.TestCase):
             exit "$PROBE_STATUS"
             """))
         ssh.chmod(0o755)
+        for image in ("", "registry.example/kslip:latest"):
+            calls.write_text("")
+            preflight = subprocess.run(
+                [command[0], "--preflight-o2-managed", "kagent"],
+                env=dict(env, BOG84_KSLIP_IMAGE=image, BOG84_RETRY_WORKER_SSH="bench@example.test"),
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
+            self.assertIn("published patched controller image by digest", preflight.stderr)
+            self.assertEqual(calls.read_text(), "")
         for ready, expected in (("0", 0), ("2", 2)):
             with self.subTest(managed_o2_preflight=ready):
                 calls.write_text("")
@@ -2219,6 +2221,7 @@ class JourneysTest(unittest.TestCase):
             prefix3 = bundle / prefix3.name
         smoke = dedent("""
             from pathlib import Path
+            import os
             import runpy
             import sys
             from unittest.mock import patch
@@ -2232,6 +2235,10 @@ class JourneysTest(unittest.TestCase):
             def begin_installation(bog, name, **kwargs):
                 assert name == "density"
                 assert "-ocsf=true" in bog.extra_args
+                if scratch := os.environ.get("EXPECTED_DENSITY_SCRATCH"):
+                    work = Path(sys.argv[sys.argv.index("--workdir") + 1])
+                    assert work.parent.resolve() == Path(scratch), work
+                    assert os.environ["TMPDIR"] == str(work)
                 raise RuntimeError("O2/J3 read the verified bundle and reached archive setup")
 
             with patch.object(density_fixture, "COLD", 1), \\
@@ -2277,9 +2284,13 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
 
+        scratch = bundle.parent / "scratch"
+        scratch.mkdir()
         with patch.dict(os.environ, {"BOG84_WORKLOAD_ROOT": str(bundle.parent),
-                                     "SLIPWAY_PARAM_BOG84_DENSITY": "",
-                                     "KSLIP_PARAM_BOG84_DENSITY": ""}), \
+                                     "BOG84_O4_WORKLOAD": "", "EXPECTED_DENSITY_SCRATCH": str(scratch.resolve()),
+                                     "SLIPWAY_PARAM_BOG84_WORKDIR": "", "KSLIP_PARAM_BOG84_WORKDIR": "",
+                                     "SLIPWAY_PARAM_BOG84_DENSITY": "", "KSLIP_PARAM_BOG84_DENSITY": ""}), \
+             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", missing_mount), \
              patch.object(journeys, "BOG84_DENSITY_MOUNT", missing_mount), \
              patch.object(journeys.subprocess, "run", side_effect=start_child):
             result, = journeys.run_journeys([journeys.BOG84_DENSITY], registry, self.binary,

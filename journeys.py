@@ -206,8 +206,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
     bog84_o2 = journey_id in {BOG84_RAW_SEARCH, BOG84_DENSITY}
-    if bog84_o2 and not bog84_root and BOG84_WORKLOAD_MOUNT.is_dir():
-        bog84_root = BOG84_WORKLOAD_MOUNT
+    if bog84_o2 and not bog84_root:
+        worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
+        bog84_root = next((path for path in (BOG84_WORKLOAD_MOUNT, worker_scratch) if path.is_dir()), None)
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
     managed_o4_search = bog84_o4_search and (

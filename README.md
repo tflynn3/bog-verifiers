@@ -202,8 +202,9 @@ sudo infrastructure/provision_bog84_o4.sh --check-o2
 
 On a native Linux runner, the verifier can discover those same inputs in
 `/srv/bog-84-workload` or the worker root set in `BOG84_WORKLOAD_ROOT`.
-Explicit comparator and density parameters take precedence. O2/J2 still
-requires four CPUs available to the verifier process.
+It uses the provisioned `scratch` directory when `/bog-workload` and an
+explicit workspace are absent. Explicit comparator and density parameters
+take precedence. O2/J2 requires four CPUs available to the verifier process.
 
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
@@ -211,7 +212,9 @@ runs when its definition or controller patch changes on `main` and can also be
 dispatched manually. It tests the patched Job builder and executes both frozen
 O2 entrypoints through workload setup with repaired Job inputs before publishing
 an amd64/arm64 image. Use the digest from its job summary and the SSH destination of the
-qualified worker. The O2 rollout checks the bound local claim, then verifies
+qualified worker. The controller tested at verifier revision `2523875` is
+`ghcr.io/tflynn3/bog-verifiers/kslip-controller@sha256:b198f5b5722d6aa7f592eb3b74799b47bef7989d770e35ffecf1a94c9f7e6591`.
+The O2 rollout checks the bound local claim, then verifies
 ext4 scratch, ClickHouse and the density bundle as UID 65532 on the worker
 before updating the controller. The SSH user needs noninteractive sudo.
 
@@ -223,8 +226,8 @@ BOG84_KSLIP_IMAGE="$controller_digest_reference" BOG84_RETRY_WORKER_SSH="$worker
 infrastructure/check_bog84_o4_job.sh --runtime kagent NEW_JOB
 ```
 
-The managed preflight checks the running controller configuration, worker and
-fixture bundle without changing the deployment. Submit a fresh managed run
+The managed preflight compares the running controller configuration with the
+expected image digest and checks the worker and fixture bundle. Submit a fresh managed run
 after rollout and use its Job name for the runtime check, which verifies actual
 CPU quota, affinity and mounted inputs.
 
