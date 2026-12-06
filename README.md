@@ -110,9 +110,9 @@ runner checks its `scratch` child first.
 An explicit `BOG84_WORKDIR` can also point to a full claim mounted at a custom
 path without a workload alias. If the root fails qualification, the runner
 checks its `scratch` child for writable ext4.
-If a retained workspace path now resolves to overlay, the runner can also
-use an explicitly configured temporary directory after verifying that it is
-writable ext4.
+If a retained workspace path now resolves to overlay, the runner also tries
+configured temporary directories, its own workspace, and the configured
+artifact directory. It requires ext4 and successful private directory creation.
 With no explicit override, the runner also checks the worker's provisioned
 `/srv/bog-84-workload/scratch` directory and the standard Linux temporary
 directories. Each fallback must support creating private scratch on ext4.

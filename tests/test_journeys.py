@@ -510,7 +510,10 @@ class JourneysTest(unittest.TestCase):
         workload = base / "workload"
         workload.mkdir()
         findmnt = base / "findmnt"
-        findmnt.write_text('#!/bin/sh\n[ "$5" = "$TEST_WORKLOAD" ] && printf "%s\\n" "$TEST_FILESYSTEM"\n')
+        findmnt.write_text('#!/bin/sh\n'
+                           'if [ "$5" = "$TEST_WORKLOAD" ]; then printf "%s\\n" "$TEST_FILESYSTEM"\n'
+                           'elif [ "$5" = "${TEST_OVERLAY:-}" ]; then printf "overlay\\n"\n'
+                           'else exit 1; fi\n')
         findmnt.chmod(0o755)
         env["PATH"] = f"{base}{os.pathsep}{env['PATH']}"
         env["TEST_WORKLOAD"] = str(workload)
@@ -539,7 +542,12 @@ class JourneysTest(unittest.TestCase):
             ([journeys.BOG84_INTAKE], {
                 "BOG84_WORKLOAD_ROOT": str(worker_root), "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
                 "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
-                "EXPECTED_VERIFIER_ROOT": "/tmp",
+                "EXPECTED_VERIFIER_ROOT": str(worker_scratch), "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(worker_root), "KSLIP_PARAM_ARTIFACT_DIR": str(workload),
+                "TEST_FILESYSTEM": "ext4", "TEST_OVERLAY": str(worker_root), "EXPECTED_VERIFIER_ROOT": str(workload),
+                "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(workload),
             }),
             ([journeys.BOG84_INTAKE], {
                 "KSLIP_PARAM_BOG84_HOST": "gcp-us-central1", "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
@@ -629,7 +637,7 @@ class JourneysTest(unittest.TestCase):
                 "EXPECTED_ARTIFACT_ROOT": str(workload),
             }))
         for ids, extra in cases:
-            with self.subTest(ids=ids):
+            with self.subTest(ids=ids, env=extra):
                 selected = ",".join(ids)
                 proc = subprocess.run([str(base / "verify.sh")],
                                       env={**env, "KSLIP_PARAM_JOURNEYS": selected, **extra},
@@ -2401,7 +2409,7 @@ class JourneysTest(unittest.TestCase):
                 probed = [root] if host != "gcp-us-central1" and root else []
                 if filesystem == "overlay":
                     if configured:
-                        probed.append(mount)
+                        probed.extend((mount, work))
                     elif root != work:
                         probed.append(work)
                 self.assertEqual([Path(call.args[0][-1]) for call in probe.call_args_list], probed)
@@ -2520,10 +2528,12 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o1_j3_reaches_frozen_entrypoint_after_existing_overlay_override(self):
         overlay = Path(self.tmp.name).resolve() / "retained"
         overlay.mkdir()
-        self.check_bog84_workload_setup(
-            (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], managed_tmpdir="TMPDIR",
-            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(overlay)},
-        )
+        for settings in ({"managed_tmpdir": "TMPDIR"}, {"managed_workdir": True}, {"managed_artifact_dir": True}):
+            with self.subTest(settings=settings):
+                self.check_bog84_workload_setup(
+                    (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                    job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(overlay)}, **settings,
+                )
 
     def test_bog84_o1_j3_rejects_overlay_tmpdir_after_stale_workdir(self):
         root = Path(self.tmp.name).resolve()

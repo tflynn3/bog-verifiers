@@ -262,16 +262,17 @@ def bog84_intake_workspace(work=None, *, staging=False):
     roots.extend(bog84_mounted_workload(os.environ, "scratch"))
     temp_roots = [Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                   if os.environ.get(name)]
+    fallback_roots = list(temp_roots)
+    if work is not None:
+        fallback_roots.append(Path(work))
+    artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
+    if artifact_dir:
+        fallback_roots.append(Path(artifact_dir))
     if override is None or controller_workdir or not os.path.lexists(override):
         # A retained override from another worker can disappear even when
         # the destination supplies qualified scratch through its temp paths.
         # Python only returns the first usable temp path, which can be on overlay.
-        roots.extend(temp_roots)
-        if work is not None:
-            roots.append(Path(work))
-        artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
-        if artifact_dir:
-            roots.append(Path(artifact_dir))
+        roots.extend(fallback_roots)
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
         roots.extend((worker_scratch, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
@@ -280,10 +281,10 @@ def bog84_intake_workspace(work=None, *, staging=False):
         roots.append(worker_scratch)
     checked = []
     # A retained workdir can still exist on the container's overlay. In
-    # that case also try operator-provided temp paths, but qualify them
+    # that case also try verifier-provided directories, but qualify them
     # independently and leave unwritable explicit ext4 paths visible.
     candidates = dict.fromkeys(roots, False)
-    for path in temp_roots:
+    for path in fallback_roots:
         candidates.setdefault(path, True)
     override_on_overlay = False
     for path, requires_overlay in candidates.items():
