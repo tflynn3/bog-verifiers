@@ -432,7 +432,9 @@ and checks the provisioned ClickHouse before rolling out the controller. Use
 `--preflight-o4-managed NAMESPACE` to recheck the worker
 and deployed controller. For a standalone retry, prepare a fresh manifest
 from the failed Job, retaining its pinned image, commit, and journey selection.
-Run the preflight against the destination cluster before submitting the retry.
+Run the preflight against the destination cluster with `BOG84_RETRY_WORKER_SSH`
+set to the workload node's SSH login. It verifies that UID 65532 can create
+private scratch on ext4 and checks the provisioned comparator when selected.
 On a native Linux runner with scratch configured through `GOTMPDIR`, the verifier
 can use that directory for staging and both journeys if it is writable ext4.
 

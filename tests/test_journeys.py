@@ -1495,9 +1495,59 @@ class JourneysTest(unittest.TestCase):
         pod_spec = retry["spec"]["template"]["spec"]
         self.assertEqual(pod_spec["nodeSelector"]["kubernetes.io/hostname"], "benchmark-worker")
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
+        ssh = source.parent / "ssh"
+        ssh.write_text(dedent("""\
+            #!/bin/sh
+            for arg do
+                previous=${last:-}
+                last=$arg
+            done
+            [ "$previous" = ops@benchmark-worker ] || exit 91
+            case "$last" in
+                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*) ;;
+                *) exit 92 ;;
+            esac
+            grep -q 'UID 65532 cannot create private scratch' || exit 93
+            [ "${WORKER_FILESYSTEM:-ext4}" = ext4 ] || {
+                echo '/data/bog-84/scratch is on overlay and requires ext4' >&2
+                exit 2
+            }
+            case "$last" in
+                *"'--scratch-only'")
+                    if [ -n "${INITIAL_CLAIM_STATE:-}" ]; then
+                        test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94
+                    elif [ -n "${REPAIRED_SCRATCH:-}" ]; then
+                        test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
+                        touch "$REPAIRED_SCRATCH"
+                    fi ;;
+                *"'--check-scratch'") test -z "${REPAIRED_SCRATCH:-}" || test -e "$REPAIRED_SCRATCH" ;;
+                *"'/opt/benchmark tools/clickhouse'")
+                    test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
+                    [ "${SOURCE_VERSION_OK:-yes}" = yes ] || exit 2
+                    touch "$INSTALLED_CLICKHOUSE" ;;
+                *"'--check-o4'")
+                    [ "${CLICKHOUSE_OK:-yes}" = yes ] ||
+                        { [ -n "${INSTALLED_CLICKHOUSE:-}" ] && test -e "$INSTALLED_CLICKHOUSE"; } || exit 2
+                    echo 'worker scratch and comparator verified' ;;
+                *) exit 92 ;;
+            esac
+            """))
+        ssh.chmod(0o755)
+        for worker_env, diagnostic in (
+            ({"BOG84_RETRY_WORKER_SSH": ""}, "verify O4 ext4 scratch as UID 65532"),
+            ({"BOG84_RETRY_WORKER_SSH": "ops@benchmark-worker", "WORKER_FILESYSTEM": "overlay"},
+             "scratch is on overlay and requires ext4"),
+        ):
+            with self.subTest(worker_env=worker_env):
+                blocked = subprocess.run(preflight, env=dict(destination_env, **worker_env),
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+                self.assertIn(diagnostic, blocked.stderr)
+        destination_env["BOG84_RETRY_WORKER_SSH"] = "ops@benchmark-worker"
         checked = subprocess.run(preflight, env=destination_env, check=True,
                                  capture_output=True, text=True, timeout=5)
         self.assertIn("O4 retry admission", checked.stdout)
+        self.assertIn("worker scratch and comparator verified", checked.stdout)
         requested_pod = json.loads(pod_request.read_text())
         self.assertEqual(requested_pod["spec"], pod_spec)
         self.assertEqual(requested_pod["metadata"]["ownerReferences"][0]["uid"], "admitted-o4-uid")
@@ -1697,44 +1747,6 @@ class JourneysTest(unittest.TestCase):
         subprocess.run(preflight, env=destination_env, check=True, capture_output=True, text=True, timeout=5)
         submit = [checker, "--retry-o4-run", "kagent", "o4-expired", "o4", "benchmarks"]
         submitted_file = source.parent / "submitted.json"
-        ssh = source.parent / "ssh"
-        ssh.write_text(dedent("""\
-            #!/bin/sh
-            for arg do
-                previous=${last:-}
-                last=$arg
-            done
-            [ "$previous" = ops@benchmark-worker ] || exit 91
-            case "$last" in
-                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*) ;;
-                *) exit 92 ;;
-            esac
-            grep -q 'UID 65532 cannot create private scratch' || exit 93
-            [ "${WORKER_FILESYSTEM:-ext4}" = ext4 ] || {
-                echo '/data/bog-84/scratch is on overlay and requires ext4' >&2
-                exit 2
-            }
-            case "$last" in
-                *"'--scratch-only'")
-                    if [ -n "${INITIAL_CLAIM_STATE:-}" ]; then
-                        test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94
-                    elif [ -n "${REPAIRED_SCRATCH:-}" ]; then
-                        test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
-                        touch "$REPAIRED_SCRATCH"
-                    fi ;;
-                *"'--check-scratch'") test -z "${REPAIRED_SCRATCH:-}" || test -e "$REPAIRED_SCRATCH" ;;
-                *"'/opt/benchmark tools/clickhouse'")
-                    test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 95
-                    [ "${SOURCE_VERSION_OK:-yes}" = yes ] || exit 2
-                    touch "$INSTALLED_CLICKHOUSE" ;;
-                *"'--check-o4'")
-                    [ "${CLICKHOUSE_OK:-yes}" = yes ] ||
-                        { [ -n "${INSTALLED_CLICKHOUSE:-}" ] && test -e "$INSTALLED_CLICKHOUSE"; } || exit 2
-                    echo 'worker scratch and comparator verified' ;;
-                *) exit 92 ;;
-            esac
-            """))
-        ssh.chmod(0o755)
         submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
                           BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
                           BOG84_RETRY_WORKER_SSH="ops@benchmark-worker")
