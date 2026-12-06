@@ -1246,6 +1246,11 @@ class JourneysTest(unittest.TestCase):
         submit_env = dict(destination_env, SUBMITTED_JOB=str(submitted_file), WORKER_INPUT=str(worker_input),
                           BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
                           BOG84_RETRY_WORKER_SSH="ops@bench-worker", DENSITY_READY="yes")
+        unchecked = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
+                                   capture_output=True, text=True, timeout=5)
+        self.assertEqual((unchecked.returncode, unchecked.stdout), (2, ""))
+        self.assertIn("Set BOG84_RETRY_WORKER_SSH", unchecked.stderr)
+        self.assertFalse(submitted_file.exists())
         blocked = subprocess.run(submit, env=submit_env, capture_output=True, text=True, timeout=5)
         self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
         self.assertIn("O2 retry Pod admission", blocked.stderr)
@@ -1260,7 +1265,8 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("bog84_check_density()", worker_input.read_text())
         submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/recovered-o2\n")
-        self.assertEqual(json.loads(submitted_file.read_text()), json.loads(portable.stdout))
+        submitted_job = json.loads(submitted_file.read_text())
+        self.assertEqual(submitted_job, json.loads(portable.stdout))
 
         attempts[0]["outcome"] = "Rejected"
         workflow_file.write_text(json.dumps(workflow))
@@ -1308,9 +1314,9 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("Running verifier Pod must preserve", probe.stderr)
                     self.assertNotIn("reached runtime probe", probe.stdout)
 
-        # Launch the frozen entry points with the inputs from the Pod template
-        # accepted by the preflight, stopping at each workload's setup boundary.
-        [effective] = requested_pod["spec"]["containers"]
+        # Launch the frozen entry points with the submitted Job's inputs,
+        # stopping at each workload's setup boundary.
+        [effective] = submitted_job["spec"]["template"]["spec"]["containers"]
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
         effective_env = {item["name"]: item["value"] for item in effective["env"]

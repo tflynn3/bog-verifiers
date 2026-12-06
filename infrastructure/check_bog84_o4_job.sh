@@ -9,6 +9,10 @@ if [ "${1:-}" = --retry-o2-run ] || [ "${1:-}" = --retry-o4-run ]; then
         echo "usage: $0 $1 SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
         exit 2
     fi
+    if [ "$objective" = o2 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        echo 'Set BOG84_RETRY_WORKER_SSH to verify O2 scratch and the selected workload-claim fixtures before submission' >&2
+        exit 2
+    fi
     manifest_file=$(mktemp) || exit 2
     trap 'rm -f -- "$manifest_file"' EXIT
     trap 'exit 2' HUP INT TERM

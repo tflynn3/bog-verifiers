@@ -229,10 +229,11 @@ BOG84_RETRY_NAMESPACE=benchmarks \
 
 To prepare, preflight and submit a retained WorkflowRun in one command, use
 `--retry-o2-run kagent FAILED_WORKFLOWRUN o2 benchmarks`. Set
-`BOG84_RETRY_KUBECONFIG` for the destination cluster. Set
-`BOG84_RETRY_WORKER_SSH` to a destination worker login with noninteractive
-sudo to verify ext4 scratch and the selected default fixture inputs before
-submission. The command prints the new Job name for runtime checks.
+`BOG84_RETRY_KUBECONFIG` for the destination cluster. The retry command
+requires `BOG84_RETRY_WORKER_SSH` with noninteractive sudo on the destination
+worker. It checks ext4 scratch and the selected workload-claim fixtures as
+UID 65532 before creating a Job. The command prints the new Job name for
+runtime checks.
 
 The preflight checks the worker and claim, then uses Kubernetes server-side
 dry runs for both the Job and its Pod template. It checks that Pod admission
