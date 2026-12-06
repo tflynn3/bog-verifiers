@@ -581,17 +581,28 @@ class JourneysTest(unittest.TestCase):
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
                 "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
-                "--request-timeout=5s -n kagent get workflowrun -o json -- o4-expired") cat "$WORKFLOW_RUN" ;;
+                "--request-timeout=5s -n kagent get workflowrun -o json -- o4-expired")
+                    [ "${KUBECONFIG:-}" != destination-config ] || exit 97
+                    cat "$WORKFLOW_RUN"
+                    ;;
                 *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"workload-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
                 *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" -n benchmarks get job o4-retry-test "*) cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks get pods "*) cat "$RUNNING_PODS" ;;
                 *" -n benchmarks exec running-o4 "*) printf '%s\\n' 'reached runtime probe' ;;
-                *" -n benchmarks create --dry-run=server -f $RETRY_FILE -o json") cat "$ADMITTED_JOB" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
                     cat > "$POD_REQUEST"
                     cat "$ADMITTED_POD"
+                    ;;
+                *" -n benchmarks create --dry-run=server -f "*" -o json")
+                    cmp -s "$7" "$RETRY_FILE" || exit 98
+                    cat "$ADMITTED_JOB"
+                    ;;
+                "--request-timeout=10s -n benchmarks create -f "*" -o name")
+                    [ "${KUBECONFIG:-}" = destination-config ] && cmp -s "$6" "$RETRY_FILE" || exit 96
+                    cp "$6" "$SUBMITTED_FILE"
+                    printf '%s\\n' 'job.batch/recovered-o4'
                     ;;
                 "patch --local "*) exec "$REAL_KUBECTL" "$@" ;;
                 *) exit 99 ;;
@@ -853,6 +864,15 @@ class JourneysTest(unittest.TestCase):
         admitted_job.write_text(json.dumps(recovered))
         admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": pod_spec}))
         subprocess.run(preflight, env=destination_env, check=True, capture_output=True, text=True, timeout=5)
+        submit = [checker, "--retry-o4-run", "kagent", "o4-expired", "o4", "benchmarks"]
+        submitted_file = source.parent / "submitted.json"
+        submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
+                          BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config")
+        submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
+        self.assertIn("O4 retry admission", submitted.stderr)
+        [container] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+        submitted_file.unlink()
         env = {entry["name"]: entry["value"] for entry in container["env"]}
         self.assertEqual(env["KSLIP_PARAM_COMMIT"], params["commit"])
         self.assertEqual(env["KSLIP_PARAM_BRANCH"], params["branch"])
@@ -877,6 +897,10 @@ class JourneysTest(unittest.TestCase):
                 blocked = subprocess.run(preflight, env=destination_env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
                 self.assertIn(f"O4 retry {layer} admission must preserve", blocked.stderr)
+                submission = subprocess.run(submit, env=submit_env, capture_output=True, text=True, timeout=5)
+                self.assertEqual((submission.returncode, submission.stdout), (2, ""))
+                self.assertIn(f"O4 retry {layer} admission must preserve", submission.stderr)
+                self.assertFalse(submitted_file.exists())
                 file.write_text(original)
 
         verification["attempts"].append({"outcome": "Passed"})

@@ -1,6 +1,24 @@
 #!/bin/sh
-# Roll out a published controller or check provisioning without starting a benchmark.
+# Provision or check Bog 8.4 verifier Jobs and prepare qualified retries.
 set -eu
+
+if [ "${1:-}" = --retry-o4-run ]; then
+    if [ "$#" -ne 5 ]; then
+        echo "usage: $0 --retry-o4-run SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
+        exit 2
+    fi
+    manifest_file=$(mktemp) || exit 2
+    trap 'rm -f -- "$manifest_file"' EXIT
+    trap 'exit 2' HUP INT TERM
+    # Read the failed run using the source context before switching clusters.
+    BOG84_RETRY_NAMESPACE=$5 "$0" --prepare-o4-run "$2" "$3" "$4" > "$manifest_file" || exit 2
+    if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
+        export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
+    fi
+    "$0" --preflight-o4 "$5" "$manifest_file" >&2 || exit 2
+    kubectl --request-timeout=10s -n "$5" create -f "$manifest_file" -o name || exit 2
+    exit 0
+fi
 
 runtime=false
 runtime_retry=

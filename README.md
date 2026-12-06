@@ -299,6 +299,8 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o4 benchmarks retry.json
 ```
 
+To submit a retained WorkflowRun retry, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks` with the same repository and image overrides. Set `BOG84_RETRY_KUBECONFIG` for the destination cluster. The command reads the failed run from the current context, checks the destination worker and claim, dry-runs both Job and Pod admission, and submits the prepared Job only after those checks pass. It prints the new Job name for evidence collection.
+
 The server-side dry runs check the admitted Job and Pod for the workload
 mount, four-CPU allocation and verifier identity before any workload starts.
 Run `infrastructure/check_bog84_o4_job.sh --runtime-o4 NAMESPACE JOB` for a
