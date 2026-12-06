@@ -37,6 +37,12 @@ case "${1:-}" in
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
+    if [ "$objective" = o1 ]; then
+        claim=$(kubectl --request-timeout=5s -n "$destination" get pvc bog-84-workload --ignore-not-found -o name) || exit 2
+        if [ -z "$claim" ]; then
+            "$0" --provision-o1 "$destination" >&2 || exit 2
+        fi
+    fi
     "$0" "--preflight-$objective" "$destination" "$manifest_file" >&2 || exit 2
     kubectl --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
     exit 0

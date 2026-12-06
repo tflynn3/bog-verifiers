@@ -797,7 +797,15 @@ class JourneysTest(unittest.TestCase):
                 *" exec live-intake -c verify -- python3 -B -c "*)
                     printf '%s' "$*" > "$RUNTIME_PROBE"
                     ;;
-                *" -n benchmarks get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" -n benchmarks get pvc bog-84-workload --ignore-not-found -o name")
+                    [ "$KUBECONFIG" = "$BOG84_RETRY_KUBECONFIG" ] || exit 98
+                    [ "${CLAIM_LOOKUP_ERROR:-0}" != 1 ] || exit 95
+                    if [ "${BOOTSTRAP_CLAIM:-0}" != 1 ] || [ -s "$STORAGE_APPLIED" ]; then
+                        echo persistentvolumeclaim/bog-84-workload
+                    fi ;;
+                *" -n benchmarks get pvc "*)
+                    [ "${BOOTSTRAP_CLAIM:-0}" != 1 ] || [ -s "$STORAGE_APPLIED" ] || exit 96
+                    printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
                 *" get pv bog-84-workload --ignore-not-found "*) printf '%s' "${EXISTING_PV:-}" ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
                 *" apply --dry-run=server -f -") cat > "$STORAGE_ADMISSION" ;;
@@ -1058,20 +1066,40 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(storage_applied.read_text(), storage_admission.read_text())
         submitted_file = base / "o1-submitted.json"
         submit = [str(check), "--retry-o1-run", "kagent", "expired", "o1", "benchmarks"]
-        submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
+        submit_env = dict(provision_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
                           KUBECONFIG="source-config", BOG84_RETRY_KUBECONFIG="destination-config")
         missing_probe = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
                                        capture_output=True, text=True, timeout=5)
         self.assertEqual((missing_probe.returncode, missing_probe.stdout), (2, ""))
         self.assertIn("verify O1/J3 ext4 scratch", missing_probe.stderr)
-        submit_env["BOG84_RETRY_WORKER_SSH"] = "ops@benchmark-worker"
+        storage_applied.unlink()
+        storage_admission.unlink()
+        lookup_error = subprocess.run(submit, env=dict(submit_env, CLAIM_LOOKUP_ERROR="1"),
+                                      capture_output=True, text=True, timeout=5)
+        self.assertEqual(lookup_error.returncode, 2, lookup_error.stdout + lookup_error.stderr)
+        self.assertFalse(storage_admission.exists())
+        self.assertFalse(submitted_file.exists())
         overlay = subprocess.run(submit, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual((overlay.returncode, overlay.stdout), (2, ""))
         self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
         self.assertFalse(submitted_file.exists())
-        submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        bootstrap_env = dict(submit_env, BOOTSTRAP_CLAIM="1")
+        unqualified = subprocess.run(submit, env=dict(bootstrap_env, NO_QUALIFIED_NODE="1"),
+                                     capture_output=True, text=True, timeout=5)
+        self.assertEqual(unqualified.returncode, 2, unqualified.stdout + unqualified.stderr)
+        self.assertFalse(storage_applied.exists())
+        self.assertFalse(submitted_file.exists())
+        overlay = subprocess.run(submit, env=dict(bootstrap_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(overlay.returncode, 2, overlay.stdout + overlay.stderr)
+        self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
+        self.assertFalse(storage_applied.exists())
+        self.assertFalse(submitted_file.exists())
+        storage_admission.unlink()
+        submitted = subprocess.run(submit, env=bootstrap_env, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
+        self.assertEqual(json.loads(storage_applied.read_text()), json.loads(storage.stdout))
         [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         self.assertEqual(submitted_verify["image"], mirror)
         submitted_env = {item["name"]: item["value"] for item in submitted_verify["env"]}
@@ -3063,7 +3091,7 @@ class JourneysTest(unittest.TestCase):
             if env.get(name) == "/bog-workload":
                 env[name] = str(workload)
         if managed_tmpdir:
-            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")
+            env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", GOTMPDIR="", TMP="", TEMP="")
             if managed_tmpdir == "GOTMPDIR":
                 env["TMPDIR"] = "/dev/shm" if native else str(workload.parent)
             env[managed_tmpdir] = str(workload)
