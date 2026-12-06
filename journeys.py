@@ -267,6 +267,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
         roots.extend((worker_scratch, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
+    elif native_workdir:
+        # A retained native path can disappear while provisioned scratch stays available.
+        roots.append(worker_scratch)
     checked = []
     for path in dict.fromkeys(roots):
         try:

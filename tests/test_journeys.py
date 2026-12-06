@@ -2513,6 +2513,15 @@ class JourneysTest(unittest.TestCase):
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
         )
 
+    def test_bog84_o4_recovers_stale_native_workdir_without_claim_mount(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        stale = Path(self.tmp.name).resolve() / "retired-scratch"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), fallback="BOG84_WORKER_SCRATCH",
+            job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": str(stale)},
+        )
+
     def test_bog84_o4_enters_both_frozen_journeys_from_full_workload_mount(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         for mount_alias in ("BOG84_O4_WORKLOAD", None):
