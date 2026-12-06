@@ -111,7 +111,7 @@ if [ "$profile" = journeys ]; then
   # alias. Stage checkout and build there as well as the individual journeys.
   local_benchmark=false
   if printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
-    grep -Eq '(^|,)[[:space:]]*bog/8\.4/O4/J[12][[:space:]]*(,|$)'; then
+    grep -Eq '(^|,)[[:space:]]*bog/8\.4/(O2/J[23]|O4/J[12])[[:space:]]*(,|$)'; then
     local_benchmark=true
   elif [ "${SLIPWAY_PARAM_BOG84_HOST:-${KSLIP_PARAM_BOG84_HOST:-bog-linux-01}}" = bog-linux-01 ] &&
     printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |

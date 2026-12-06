@@ -276,6 +276,15 @@ class JourneysTest(unittest.TestCase):
                 "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": "/tmp",
             }),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY], {}),
+            ([journeys.BOG84_RAW_SEARCH], {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            ([journeys.BOG84_DENSITY], {
+                "BOG84_WORKLOAD_ROOT": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(worker_scratch),
+                "EXPECTED_VERIFIER_TMP": "1",
+            }),
             ([journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY],
              {"KSLIP_REPOSITORY": str(repo), "KSLIP_CANDIDATE_BRANCH": "main",
               "KSLIP_CANDIDATE_COMMIT": commit, "KSLIP_PARAM_REPOSITORY": str(base / "absent"),
@@ -1224,6 +1233,7 @@ class JourneysTest(unittest.TestCase):
                      "env": [{"name": name, "value": value} for name, value in inputs.items()] + [
                          {"name": "SLIPWAY_PARAM_JOURNEYS", "value": journeys.BOG84_RAW_SEARCH},
                          {"name": "SLIPWAY_PARAM_COMMIT", "value": "0" * 40},
+                         {"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/bog-workload/previous-worker"},
                      ],
                      "resources": {"requests": {"cpu": "100m", "memory": "64Mi"},
                                    "limits": {"cpu": "1", "memory": "1Gi"}}}
@@ -1604,7 +1614,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertIn("Running verifier Pod must preserve", probe.stderr)
                     self.assertNotIn("reached runtime probe", probe.stdout)
 
-        # Launch the frozen entry points with the submitted Job's inputs,
+        # Launch the frozen entry points with the submitted retained Job's inputs,
         # stopping at each workload's setup boundary.
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.

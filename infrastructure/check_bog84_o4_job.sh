@@ -530,7 +530,9 @@ if [ -n "$prepare" ]; then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |
-                 if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and $scratch == "" then
+                 if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
+                    ($scratch == "" or ($prepare == "o2" and ($scratch | startswith("/bog-workload/")))) then
+                     # The worker check qualifies the claim root, not stale child paths.
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
                  else set_param_aliases("BOG84_WORKDIR"; $scratch) end)
         else . end |
