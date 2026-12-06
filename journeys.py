@@ -239,7 +239,10 @@ def bog84_intake_workspace(work=None, *, staging=False):
     native_workdir = override is not None and (
         override == BOG84_WORKER_SCRATCH.parent or BOG84_WORKER_SCRATCH.parent in override.parents
     )
+    # The controller can supply a qualified claim alongside a retained workdir
+    # from the previous Job. A usable explicit workdir still takes precedence.
     use_claim_fallback = (override is None or controller_workdir or native_workdir or
+                          bool(os.environ.get(BOG84_O4_WORKLOAD_ENV)) or
                           any(override == mount or mount in override.parents for mount in workload_mounts))
     if use_claim_fallback:
         # A retained claim path can disappear when the claim is remounted.
@@ -321,9 +324,10 @@ def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
                        "run with --prepare-o4-run and --preflight-o4 on the benchmark cluster")
     diagnostic = f"{diagnostic}; {exc}"
     if journey_id == BOG84_INTAKE:
-        diagnostic += ("; for an unmounted managed Job, use "
+        diagnostic += ("; run on a qualified worker with four CPUs and the bound ext4 scratch claim. "
+                       "For an unmounted managed Job, use "
                        "infrastructure/check_bog84_o4_job.sh --prepare-o1-run "
-                       "and --preflight-o1 on a cluster with the qualified worker")
+                       "and --preflight-o1 on the destination cluster")
     return diagnostic
 
 

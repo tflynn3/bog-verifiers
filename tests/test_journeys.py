@@ -227,6 +227,21 @@ class JourneysTest(unittest.TestCase):
             job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount / "old-scratch")},
         )
 
+    def test_bog84_local_intake_runs_with_controller_claim_and_stale_external_workdir(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        stale = Path(self.tmp.name).resolve() / "old-worker" / "scratch"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE],
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(stale)},
+        )
+        stale.parent.mkdir()
+        self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE], {
+            "KSLIP_PARAM_MODE": "journeys",
+            "KSLIP_PARAM_BOG84_WORKDIR": str(stale),
+            "BOG84_O4_WORKLOAD": str(stale.parent),
+        }, expected_overlay=stale.parent)
+
     def test_bog84_local_intake_stale_child_does_not_allow_overlay(self):
         work = Path(self.tmp.name).resolve()
         mount = work / "unmounted"
