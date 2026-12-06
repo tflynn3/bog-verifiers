@@ -200,6 +200,11 @@ sudo infrastructure/provision_bog84_density.sh /path/to/archives /path/to/clp \
 sudo infrastructure/provision_bog84_o4.sh --check-o2
 ```
 
+On a native Linux runner, the verifier can discover those same inputs in
+`/srv/bog-84-workload` or the worker root set in `BOG84_WORKLOAD_ROOT`.
+Explicit comparator and density parameters take precedence. O2/J2 still
+requires four CPUs available to the verifier process.
+
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
 runs when its definition or controller patch changes on `main` and can also be
@@ -250,7 +255,8 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
 If the failed Job has been collected, prepare the retry from the retained
 WorkflowRun and its O2 step. Recovery requires an infrastructure-error attempt,
 a digest-pinned verifier image, a static repository, branch and full commit SHA,
-and an explicit verifier timeout.
+and an explicit verifier timeout. The reconstructed Job uses the destination
+claim's verified scratch root at `/bog-workload`.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \

@@ -74,6 +74,20 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": ""}, standard_mount=True,
         )
 
+    def test_bog84_o2_j2_launches_with_clickhouse_from_provisioned_worker(self):
+        root = Path(self.tmp.name).resolve()
+        clickhouse = root / "tools" / "clickhouse"
+        clickhouse.parent.mkdir()
+        clickhouse.write_text("#!/bin/sh\nexit 0\n")
+        clickhouse.chmod(0o755)
+        with patch.object(journeys.shutil, "which", side_effect=lambda name: str(clickhouse)
+                          if name == str(clickhouse) else None):
+            self.check_bog84_workload_setup(
+                (("400000", 4),), selected_ids=[journeys.BOG84_RAW_SEARCH],
+                job_env={"KSLIP_PARAM_BOG84_CLICKHOUSE": "", "BOG84_WORKLOAD_ROOT": str(root),
+                         "EXPECTED_CLICKHOUSE": str(clickhouse)},
+            )
+
     def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
         registry = journeys.load_registry(ROOT / "journeys")
         smoke = dedent("""\
@@ -1137,6 +1151,7 @@ class JourneysTest(unittest.TestCase):
         # Recover from the retained WorkflowRun after the source Job is collected.
         params = {name.removeprefix("KSLIP_PARAM_"): value for name, value in inputs.items()}
         params["repository"] = params.pop("REPOSITORY")
+        params["bog84_workdir"] = "/bog-workload/previous-worker"
         attempts = [{"outcome": "InfrastructureError"}]
         workflow = {"kind": "WorkflowRun", "metadata": {"name": "expired-o2", "namespace": "kagent"},
                     "spec": {"steps": [{"name": "o2", "verify": {
@@ -1933,7 +1948,8 @@ class JourneysTest(unittest.TestCase):
                     raise RuntimeError("O1/J3 reached mixed Loghub intake setup")
                 if journey == "bog/8.4/O2/J2":
                     assert date == "default"
-                    assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == "/bog-tools/clickhouse"
+                    assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == os.environ.get(
+                        "EXPECTED_CLICKHOUSE", "/bog-tools/clickhouse")
                     assert Path(os.environ["TMPDIR"]) == work == Path(tempfile.gettempdir())
                     row = b'{"ts":"2026-01-02T00:00:00Z","line":"fixture row"}'
                     return [b"\\n".join([row] * 202)] * 1000
@@ -2218,6 +2234,16 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(child.call_count, int(launched))
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
+
+        with patch.dict(os.environ, {"BOG84_WORKLOAD_ROOT": str(bundle.parent),
+                                     "SLIPWAY_PARAM_BOG84_DENSITY": "",
+                                     "KSLIP_PARAM_BOG84_DENSITY": ""}), \
+             patch.object(journeys, "BOG84_DENSITY_MOUNT", missing_mount), \
+             patch.object(journeys.subprocess, "run", side_effect=start_child):
+            result, = journeys.run_journeys([journeys.BOG84_DENSITY], registry, self.binary,
+                                            directory=directory, timeout=5)
+        self.assertEqual(result["status"], "infra_error", result)
+        self.assertIn(reached, result["diagnostic"])
 
         fixture.write_bytes(b"damaged")
         with patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_DENSITY": str(bundle)}), \

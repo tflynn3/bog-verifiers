@@ -53,6 +53,12 @@ BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
 BOG84_WORKER_DENSITY = BOG84_WORKER_SCRATCH.with_name("density")
+BOG84_WORKER_CLICKHOUSE = BOG84_WORKER_SCRATCH.with_name("tools") / "clickhouse"
+
+
+def bog84_worker_path(env, default):
+    root = env.get("BOG84_WORKLOAD_ROOT")
+    return Path(root) / default.relative_to(BOG84_WORKER_SCRATCH.parent) if root else default
 
 
 def bog84_density_bundle(env):
@@ -67,9 +73,12 @@ def bog84_density_bundle(env):
         except FileNotFoundError:
             # The same provisioned directory is directly visible on a native worker.
             # An explicit path or an existing mount remains authoritative.
-            if configured or root.is_symlink() or not BOG84_WORKER_DENSITY.is_dir():
+            if configured or root.is_symlink():
                 raise
-            root = BOG84_WORKER_DENSITY.resolve(strict=True)
+            worker_bundle = bog84_worker_path(env, BOG84_WORKER_DENSITY)
+            if not worker_bundle.is_dir():
+                raise
+            root = worker_bundle.resolve(strict=True)
         for name in ("SHA256SUMS", "density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst"):
             entry = root / name
             if not entry.is_file() or not os.access(entry, os.R_OK):
@@ -267,6 +276,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
+            if (not value and journey_id == BOG84_RAW_SEARCH
+                    and not shutil.which("clickhouse")):
+                value = shutil.which(str(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE)))
             if value:
                 env = dict(os.environ if env is None else env)
                 env["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] = value

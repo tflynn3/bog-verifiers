@@ -502,7 +502,7 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o4" or ($prepare == "o1" and $workflow_step != "") then
+        if $prepare == "o4" or (($prepare == "o1" or $prepare == "o2") and $workflow_step != "") then
             # Worker preflight qualifies the scratch root on the claim. A retained
             # path under that mount may still be absent or unwritable.
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
