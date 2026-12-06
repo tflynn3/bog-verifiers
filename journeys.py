@@ -170,25 +170,21 @@ def bog83_ext4_workspace(work=None):
 def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
-    if configured:
-        root = Path(configured)
-        roots = [root]
-        # The controller uses this path for both the scratch-only mount and
-        # a mount of the entire claim. In the latter, only scratch is writable.
-        if root in bog84_workload_roots(os.environ) and (root / "scratch").is_dir():
-            roots.insert(0, root / "scratch")
-        # A Job may still carry the controller's default mount path when a
-        # workload tree was supplied at a different path. Try only that
-        # configured tree and only when the default mount is absent.
-        if root == BOG84_WORKLOAD_MOUNT and not root.exists() and bog84_worker_root(os.environ):
-            roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
-    else:
-        roots = []
-        for mount in bog84_workload_roots(os.environ):
-            # A Job can mount the full provisioned tree or just its scratch subpath.
-            if (mount / "scratch").is_dir():
-                roots.append(mount / "scratch")
-            roots.append(mount)
+    workload_mounts = bog84_workload_roots(os.environ)
+    mounts = [Path(configured)] if configured else workload_mounts
+    default_missing = configured and Path(configured) == BOG84_WORKLOAD_MOUNT and not BOG84_WORKLOAD_MOUNT.exists()
+    if default_missing:
+        # A Job can retain the controller's default path while exposing its
+        # provisioned volume under a different alias.
+        mounts = (BOG84_WORKLOAD_MOUNT, *workload_mounts)
+    roots = []
+    for mount in mounts:
+        if mount in workload_mounts and (mount / "scratch").is_dir():
+            roots.append(mount / "scratch")
+        roots.append(mount)
+    if default_missing and bog84_worker_root(os.environ):
+        roots.append(bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH))
+    if not configured:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
                      if os.environ.get(name))
@@ -245,7 +241,12 @@ def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
     if journey_id in BOG84_O4_JOURNEYS:
         diagnostic += ("; check the managed Job's worker, claim and four-CPU limit "
                        "with infrastructure/check_bog84_o4_job.sh")
-    return f"{diagnostic}; {exc}"
+    diagnostic = f"{diagnostic}; {exc}"
+    if journey_id == BOG84_INTAKE:
+        diagnostic += ("; for an unmounted managed Job, use "
+                       "infrastructure/check_bog84_o4_job.sh --prepare-o1-run "
+                       "and --preflight-o1 on a cluster with the qualified worker")
+    return diagnostic
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):

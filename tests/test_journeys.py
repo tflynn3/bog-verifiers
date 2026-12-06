@@ -100,6 +100,8 @@ class JourneysTest(unittest.TestCase):
             self.assertIn(f"{expected_overlay or work} is overlay", entry["diagnostic"])
             if entry["name"] in journeys.BOG84_O4_JOURNEYS:
                 self.assertIn("infrastructure/check_bog84_o4_job.sh", entry["diagnostic"])
+            if entry["name"] == journeys.BOG84_INTAKE:
+                self.assertIn("--prepare-o1-run", entry["diagnostic"])
         self.assertFalse((work / "passed").exists())
 
     def test_bog84_local_intake_preflight_proceeds_to_frozen_entrypoint_on_ext4(self):
@@ -2256,6 +2258,22 @@ class JourneysTest(unittest.TestCase):
             job_env={"KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload",
                      "BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
         )
+
+    def test_bog84_o1_j3_uses_alternate_claim_mount_when_controller_mount_is_missing(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        mount = Path(self.tmp.name).resolve() / "workload"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            native=native, selected_ids=[journeys.BOG84_INTAKE],
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount / "absent")},
+        )
+
+    def test_bog84_o1_j3_rejects_overlay_at_alternate_claim_mount(self):
+        root = Path(self.tmp.name).resolve()
+        self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE], {
+            "KSLIP_PARAM_MODE": "journeys", "KSLIP_PARAM_BOG84_WORKDIR": str(root / "unmounted"),
+            "BOG84_O4_WORKLOAD": str(root),
+        }, expected_overlay=root)
 
     def test_bog84_o4_journeys_execute_with_managed_ext4_scratch(self):
         ids = sorted(journeys.BOG84_O4_JOURNEYS)

@@ -100,6 +100,9 @@ If the qualified worker's ext4 disk is mounted elsewhere, set
 `BOG84_WORKLOAD_ROOT` to a dedicated directory on that disk when running the
 host provisioner and when rendering storage or checking the Job. The claim
 still exposes its `scratch` subdirectory at `/bog-workload` in the pod.
+If the default mount is absent and the Job still passes
+`BOG84_WORKDIR=/bog-workload`, the runner can use a qualified alternate
+claim mount named by `BOG84_O4_WORKLOAD`.
 With no explicit override, the runner also checks the worker's provisioned
 `/srv/bog-84-workload/scratch` directory and the standard Linux temporary
 directories. Each fallback must support creating private scratch on ext4.
@@ -107,8 +110,9 @@ The verifier uses the same ext4 lookup for checkout and build staging, and
 sets `TMPDIR` and `GOTMPDIR` to its private staging directory when that
 lookup succeeds. An overlay-only Job remains an infrastructure error.
 
-Managed runs require the patched kslip controller described below. To
-prepare a retry from an existing Job and check the destination cluster, run
+Managed runs require the patched kslip controller described below to add the
+mount when it creates the Job. To prepare a retry from an existing Job and
+check the destination cluster, run
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
