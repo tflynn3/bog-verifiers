@@ -283,15 +283,16 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # A native retry can see provisioned scratch directly.
         roots.append(worker_scratch)
     checked = []
-    # A retained workdir can still exist on the container's overlay. In
-    # that case also try verifier-provided directories, but qualify them
-    # independently and leave unwritable explicit ext4 paths visible.
+    # A retained workdir can still exist on an unqualified filesystem, such
+    # as overlay or a memory-backed emptyDir. Try verifier-provided paths in
+    # that case, while keeping an explicit ext4 directory subject to its own
+    # write check.
     candidates = dict.fromkeys(roots, False)
     for path in fallback_roots:
         candidates.setdefault(path, True)
-    override_on_overlay = False
-    for path, requires_overlay in candidates.items():
-        if requires_overlay and not override_on_overlay:
+    override_on_non_ext4 = False
+    for path, requires_non_ext4_override in candidates.items():
+        if requires_non_ext4_override and not override_on_non_ext4:
             continue
         try:
             if not path.is_dir():
@@ -305,8 +306,8 @@ def bog84_intake_workspace(work=None, *, staging=False):
                 if staging:
                     return tempfile.mkdtemp(prefix="bog-verify-", dir=candidate)
                 return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=candidate)
-            if path == override and filesystem == "overlay":
-                override_on_overlay = True
+            if path == override:
+                override_on_non_ext4 = True
             checked.append(f"{candidate} is {filesystem}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             checked.append(f"{path}: {exc}")

@@ -530,6 +530,7 @@ class JourneysTest(unittest.TestCase):
         findmnt = base / "findmnt"
         findmnt.write_text('#!/bin/sh\n'
                            'if [ "$5" = "$TEST_WORKLOAD" ]; then printf "%s\\n" "$TEST_FILESYSTEM"\n'
+                           'elif [ "$5" = "${TEST_TMPFS:-}" ]; then printf "tmpfs\\n"\n'
                            'elif [ "$5" = "${TEST_OVERLAY:-}" ]; then printf "overlay\\n"\n'
                            'else exit 1; fi\n')
         findmnt.chmod(0o755)
@@ -566,6 +567,11 @@ class JourneysTest(unittest.TestCase):
                 "KSLIP_PARAM_BOG84_WORKDIR": str(worker_root), "KSLIP_PARAM_ARTIFACT_DIR": str(workload),
                 "TEST_FILESYSTEM": "ext4", "TEST_OVERLAY": str(worker_root), "EXPECTED_VERIFIER_ROOT": str(workload),
                 "EXPECTED_VERIFIER_TMP": "1", "EXPECTED_ARTIFACT_ROOT": str(workload),
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(worker_root), "TMPDIR": str(workload),
+                "TEST_FILESYSTEM": "ext4", "TEST_TMPFS": str(worker_root),
+                "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
             }),
             ([journeys.BOG84_INTAKE], {
                 "KSLIP_PARAM_BOG84_HOST": "gcp-us-central1", "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
@@ -2553,6 +2559,17 @@ class JourneysTest(unittest.TestCase):
                     job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(overlay)}, **settings,
                 )
 
+    def test_bog84_o1_j3_reaches_frozen_entrypoint_after_tmpfs_override(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        stale = Path("/dev/shm") if native else Path(self.tmp.name).resolve() / "retained"
+        if not native:
+            stale.mkdir()
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE], managed_tmpdir="TMPDIR",
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(stale)}, unqualified_filesystem="tmpfs",
+        )
+
     def test_bog84_o1_j3_rejects_overlay_tmpdir_after_stale_workdir(self):
         root = Path(self.tmp.name).resolve()
         tmpdir = root / "overlay"
@@ -2850,7 +2867,7 @@ class JourneysTest(unittest.TestCase):
                                    managed_tmpdir=None, managed_workdir=False, managed_artifact_dir=False,
                                    standard_mount=False, fallback=None, worker_layout=False,
                                    worker_root_env="BOG84_WORKLOAD_ROOT", default_mount=None,
-                                   workload=None):
+                                   workload=None, unqualified_filesystem="overlay"):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         # Run each frozen entry point through CPU qualification and into workload setup.
@@ -2994,7 +3011,7 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(command[:5], ["findmnt", "-n", "-o", "FSTYPE", "--target"])
                     qualified = Path(os.environ["EXPECTED_SCRATCH_ROOT"])
                     if Path(command[-1]) != qualified:
-                        return "overlay\n"
+                        return unqualified_filesystem + "\n"
                     return check_output(command, **kwargs) if native else "ext4\n"
 
                 filesystem_probe = (nullcontext() if native and not (fallback or worker_layout) else
