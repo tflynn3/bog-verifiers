@@ -137,8 +137,23 @@ class JourneysTest(unittest.TestCase):
             r"33 22 8:1 /srv/bog-84-workload/scratch /with\040space rw - ext4 /dev/sda1 rw" "\n"
         )
         with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
-            self.assertEqual(list(journeys.bog84_mounted_scratch(journeys.BOG84_WORKER_SCRATCH)),
+            self.assertEqual(list(journeys.bog84_mounted_workload({}, "scratch")),
                              [Path("/with space")])
+
+    def test_bog84_o2_j2_uses_relocated_claim_after_cpu_qualification(self):
+        root = Path(self.tmp.name).resolve()
+        mountinfo = root / "mountinfo"
+        worker = journeys.BOG84_WORKER_SCRATCH.parent
+        target = str(root / "workload").replace(" ", r"\040")
+        mountinfo.write_text(f"31 22 8:1 {worker} {target} rw - ext4 /dev/sda1 rw\n")
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("100000", 4), ("400000", 3), ("400000", 4)),
+                selected_ids=[journeys.BOG84_RAW_SEARCH], worker_layout=True, worker_root_env=None,
+                job_env={"BOG84_WORKLOAD_ROOT": "", "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "",
+                         "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "",
+                         "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+            )
 
     def test_bog84_local_intake_enters_frozen_journey_with_configured_workload_root(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
@@ -2852,7 +2867,11 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o2_j3_reads_density_bundle_before_starting_bog(self):
         self.check_bog84_density_launch()
 
-    def check_bog84_density_launch(self, *, job_env=None, bundle_subpath="density", provision=False):
+    def test_bog84_o2_j3_reads_verified_bundle_from_relocated_claim(self):
+        self.check_bog84_density_launch(relocated=True)
+
+    def check_bog84_density_launch(self, *, job_env=None, bundle_subpath="density", provision=False,
+                                  relocated=False):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
         base = Path(self.tmp.name)
@@ -2946,6 +2965,36 @@ class JourneysTest(unittest.TestCase):
             return run([*command[:2], "-c", smoke, *command[2:]], **kwargs)
 
         reached = "O2/J3 read the verified bundle and reached archive setup"
+        if relocated:
+            mountinfo = bundle.parent / "mountinfo"
+            worker = journeys.BOG84_WORKER_SCRATCH.parent
+            scratch = bundle.parent / "scratch"
+            scratch.mkdir()
+            missing = bundle.parent / "unmounted"
+            references = ((worker, bundle.parent), (worker / "density", bundle))
+            for source, mount in references:
+                target = str(mount).replace(" ", r"\040")
+                mountinfo.write_text(f"31 22 8:1 {source} {target} ro - ext4 /dev/sda1 rw\n")
+                with self.subTest(source=source), \
+                     patch.dict(os.environ, {"SLIPWAY_PARAM_BOG84_WORKDIR": "" if source == worker else str(scratch),
+                                             "EXPECTED_DENSITY_SCRATCH": str(scratch.resolve()),
+                                             "BOG84_O4_WORKLOAD": "",
+                                             "BOG84_WORKLOAD_ROOT": "",
+                                             "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": "",
+                                             "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": "",
+                                             "KSLIP_PARAM_BOG84_WORKDIR": "",
+                                             "KSLIP_PARAM_BOG84_DENSITY": "",
+                                             "SLIPWAY_PARAM_BOG84_DENSITY": ""}), \
+                     patch.object(journeys, "LINUX_MOUNTINFO", mountinfo), \
+                     patch.object(journeys, "BOG84_DENSITY_MOUNT", missing), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", missing), \
+                     patch.object(journeys, "BOG84_WORKER_DENSITY", missing), \
+                     patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
+                    result, = journeys.run_journeys([journeys.BOG84_DENSITY], registry, self.binary, timeout=5)
+                    child.assert_called_once()
+                    self.assertEqual(result["status"], "infra_error", result)
+                    self.assertIn(reached, result["diagnostic"])
+            return
         parameter = (job_env or {}).get("KSLIP_PARAM_BOG84_DENSITY")
         admitted_path = str(bundle) if parameter == "/fixtures/density" else parameter
         missing_mount = bundle.parent / "unmounted-density"

@@ -244,8 +244,9 @@ explicit workspace are absent. A full workload claim mounted at
 `/bog-workload` or `BOG84_O4_WORKLOAD` supplies `scratch/`, `tools/clickhouse`,
 and `density/` from the same root. Custom comparator and density paths take
 precedence. If the controller's default paths are absent, the launcher can
-resolve them from the full claim or provisioned worker directories. O2/J2
-requires four CPUs available to the verifier process.
+resolve them from the full claim, provisioned worker directories, or ext4
+bind mounts of those directories at alternate paths. O2/J2 still checks the
+verifier process's CPU quota and affinity.
 
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
@@ -338,6 +339,11 @@ first compares the live Pod's CPU resources, mounts, selected journeys and
 pinned inputs with its Job, then checks effective CPU quota and affinity,
 the scratch filesystem, comparator version, and fixture checksums inside
 the Pod.
+
+If the source cluster reports both a one-CPU quota and a missing density
+bundle, inspect its controller and local claim before retrying there. A
+cluster without a qualified worker and bound workload claim can export the
+retained run with `--prepare-o2-run` for a destination that has both.
 
 ### Bog 8.4 O4 benchmark Jobs
 

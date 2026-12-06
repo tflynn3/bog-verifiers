@@ -87,6 +87,7 @@ def bog84_clickhouse_path(env):
             roots = (workdir.parent if workdir.name == "scratch" else workdir, *roots)
         tools = [mount / "tools" / "clickhouse" for mount in dict.fromkeys(roots)]
         tools.append(bog84_worker_path(env, BOG84_WORKER_CLICKHOUSE))
+        tools.extend(bog84_mounted_workload(env, "tools/clickhouse"))
         return next((executable for path in tools if (executable := shutil.which(str(path)))), value)
     return value
 
@@ -107,6 +108,7 @@ def bog84_density_bundle(env):
                 raise
             bundles = [mount / "density" for mount in bog84_workload_roots(env)]
             bundles.append(bog84_worker_path(env, BOG84_WORKER_DENSITY))
+            bundles.extend(bog84_mounted_workload(env, "density"))
             bundle = next((path for path in bundles if path.exists() or path.is_symlink()), None)
             if bundle is None:
                 raise
@@ -123,7 +125,8 @@ def bog84_density_bundle(env):
         raise ValueError(
             f"check the density bundle at {root}: {exc}; mount the provisioned "
             f"bog-84-workload density directory at {BOG84_DENSITY_MOUNT} "
-            f"or set {BOG84_DENSITY_PARAM} to a mounted bundle"
+            f"or set {BOG84_DENSITY_PARAM} to a mounted bundle; "
+            "for an unprovisioned Job, use --prepare-o2-run to prepare a retry for a qualified cluster"
         ) from exc
     return root
 
@@ -187,8 +190,10 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_mounted_scratch(worker_scratch):
-    """Find the provisioned claim when its bind mount uses a different target."""
+def bog84_mounted_workload(env, relative):
+    """Resolve a provisioned workload input from an ext4 claim's bind mounts."""
+    worker_root = bog84_worker_path(env, BOG84_WORKER_SCRATCH).parent
+    input_path = worker_root / relative
     try:
         mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
     except OSError:
@@ -200,10 +205,8 @@ def bog84_mounted_scratch(worker_scratch):
             continue
         root, target = (Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value))
                         for value in fields[3:5])
-        if root == worker_scratch:
-            yield target
-        elif root == worker_scratch.parent:
-            yield target / "scratch"
+        if (root == worker_root or worker_root in root.parents) and input_path.is_relative_to(root):
+            yield target / input_path.relative_to(root)
 
 
 def bog84_intake_workspace(work=None, *, staging=False):
@@ -243,7 +246,7 @@ def bog84_intake_workspace(work=None, *, staging=False):
             roots.append(mount / "scratch")
     worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
     if use_claim_fallback:
-        roots.extend(bog84_mounted_scratch(worker_scratch))
+        roots.extend(bog84_mounted_workload(os.environ, "scratch"))
     if override is None or controller_workdir:
         # Python only returns the first usable temp path, which can be on overlay.
         roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
@@ -327,7 +330,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     if bog84_o2 and (not bog84_root or
                      (Path(bog84_root) == BOG84_WORKLOAD_MOUNT and not BOG84_WORKLOAD_MOUNT.exists())):
         worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
-        roots = (*bog84_workload_roots(os.environ), worker_scratch)
+        roots = (*bog84_workload_roots(os.environ), worker_scratch,
+                 *bog84_mounted_workload(os.environ, "scratch"))
         bog84_root = next((path for path in roots if path.is_dir()), bog84_root or None)
     if bog84_o2 and bog84_root:
         root = Path(bog84_root)
