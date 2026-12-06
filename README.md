@@ -144,7 +144,9 @@ Set `BOG84_RETRY_WORKER_SSH` for the qualified destination worker. This path
 replaces a stale workspace override with the claim's mounted scratch root,
 then checks the destination Job, Pod, and worker before submission.
 Both direct O1 retry commands provision a missing `bog-84-workload` claim
-on the destination before those checks. An existing claim is checked in place.
+on the destination before those checks. For an existing qualified claim, the
+retry repairs missing or unwritable ext4 scratch after Job and Pod admission
+checks and repeats the write probe as UID 65532 before submission.
 
 If Kubernetes has already collected the failed Job, prepare the retry from the
 retained WorkflowRun's O1 step. A rejected O1 step is also eligible when its

@@ -1034,9 +1034,19 @@ class JourneysTest(unittest.TestCase):
             done
             [ "$previous" = ops@benchmark-worker ] || exit 91
             case "$last" in
-                *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_O2_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'") ;;
+                *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_O2_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--check-scratch'")
+                    if [ -n "${REPAIRED_SCRATCH:-}" ] && [ ! -e "$REPAIRED_SCRATCH" ]; then
+                        echo 'UID 65532 cannot create private scratch' >&2
+                        exit 2
+                    fi ;;
                 *"'BOG84_WORKLOAD_NODE=bog-linux-01'"*"'BOG84_WORKLOAD_ROOT=/mnt/ext4/bog-workload'"*"'--scratch-only'")
-                    test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94 ;;
+                    if [ -n "${REPAIRED_SCRATCH:-}" ]; then
+                        test -s "$POD_REQUEST" && test ! -e "$SUBMITTED_FILE" || exit 94
+                        test ! -e "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 95
+                        test "${WORKER_FILESYSTEM:-ext4}" != ext4 || touch "$REPAIRED_SCRATCH"
+                    else
+                        test -s "$STORAGE_ADMISSION" && test ! -e "$STORAGE_APPLIED" || exit 94
+                    fi ;;
                 *) exit 92 ;;
             esac
             grep -q 'UID 65532 cannot create private scratch' || exit 93
@@ -1117,8 +1127,26 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(overlay.returncode, 2, overlay.stdout + overlay.stderr)
         self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
         self.assertFalse(submitted_file.exists())
-        submitted = subprocess.run(submit_job, env=submit_env, check=True,
+        storage_admission.unlink()
+        storage_applied.unlink()
+        pod_request.unlink()
+        repaired_scratch = base / "scratch-repaired"
+        repair_env = dict(submit_env, REPAIRED_SCRATCH=str(repaired_scratch))
+        blocked = subprocess.run(preflight, env=repair_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
+        self.assertIn("UID 65532 cannot create private scratch", blocked.stderr)
+        self.assertFalse(repaired_scratch.exists())
+        blocked = subprocess.run(submit_job, env=dict(repair_env, BOG84_WORKLOAD_ROOT="/other/workload"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(blocked.returncode, 2, blocked.stdout + blocked.stderr)
+        self.assertIn("must bind local storage", blocked.stderr)
+        self.assertFalse(repaired_scratch.exists())
+        self.assertFalse(submitted_file.exists())
+        pod_request.unlink()
+        submitted = subprocess.run(submit_job, env=repair_env, check=True,
                                    capture_output=True, text=True, timeout=5)
+        self.assertTrue(repaired_scratch.exists())
+        self.assertFalse(storage_applied.exists())
         self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
         [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         self.assertEqual(submitted_verify["image"], mirror)
