@@ -296,6 +296,11 @@ class JourneysTest(unittest.TestCase):
                 "TMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload),
             }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "BOG84_O4_WORKLOAD": str(base / "missing"), "TMPDIR": str(artifact_dir),
+                "GOTMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
+            }),
         ):
             with self.subTest(ids=ids):
                 selected = ",".join(ids)
@@ -2101,6 +2106,13 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("400000", 4),),
                                        selected_ids=ids, managed_artifact_dir=True)
 
+    def test_bog84_o4_journeys_use_ext4_go_scratch_when_tmpdir_is_unqualified(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), native=native, managed_tmpdir="GOTMPDIR",
+        )
+
     def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):
         self.check_bog84_workload_setup(
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
@@ -2119,7 +2131,8 @@ class JourneysTest(unittest.TestCase):
         absent = base / "missing"
         ids = sorted(journeys.BOG84_O4_JOURNEYS)
         registry = journeys.load_registry()
-        with patch.dict(os.environ, {"KSLIP_RUN_UID": "unprovisioned-job"}, clear=True), \
+        env = {"KSLIP_RUN_UID": "unprovisioned-job", "GOTMPDIR": str(base)}
+        with patch.dict(os.environ, env, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", absent), \
              patch.object(journeys, "BOG84_WORKER_SCRATCH", absent), \
              patch.object(journeys, "BOG84_DEFAULT_TMP", base), \
@@ -2263,6 +2276,8 @@ class JourneysTest(unittest.TestCase):
                 env[name] = str(workload)
         if managed_tmpdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="", TMP="", TEMP="")
+            if managed_tmpdir == "GOTMPDIR":
+                env["TMPDIR"] = "/dev/shm" if native else str(workload.parent)
             env[managed_tmpdir] = str(workload)
         if managed_workdir:
             env.update(BOG84_O4_WORKLOAD=str(workload / "absent"), TMPDIR="")

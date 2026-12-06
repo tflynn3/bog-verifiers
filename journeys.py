@@ -165,7 +165,8 @@ def bog84_intake_workspace(work=None, *, staging=False):
             roots.append(Path(mount))
         roots.append(BOG84_WORKLOAD_MOUNT)
         # Python only returns the first usable temp path, which can be on overlay.
-        roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "TMP", "TEMP") if os.environ.get(name))
+        roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
+                     if os.environ.get(name))
         if work is not None:
             roots.append(Path(work))
         artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")

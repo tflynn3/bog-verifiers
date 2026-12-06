@@ -329,6 +329,8 @@ the controller. Use `--preflight-o4-managed NAMESPACE` to recheck the worker
 and deployed controller. For a standalone retry, prepare a fresh manifest
 from the failed Job, retaining its pinned image, commit, and journey selection.
 Run the preflight against the destination cluster before submitting the retry.
+On a native Linux runner with scratch configured through `GOTMPDIR`, the verifier
+can use that directory for staging and both journeys if it is writable ext4.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o4 kagent FAILED_JOB > retry.json
