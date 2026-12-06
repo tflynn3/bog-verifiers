@@ -231,8 +231,10 @@ On a native Linux runner, the verifier can discover those same inputs in
 It uses the provisioned `scratch` directory when `/bog-workload` and an
 explicit workspace are absent. A full workload claim mounted at
 `/bog-workload` or `BOG84_O4_WORKLOAD` supplies `scratch/`, `tools/clickhouse`,
-and `density/` from the same root. Explicit comparator and density parameters
-take precedence. O2/J2 requires four CPUs available to the verifier process.
+and `density/` from the same root. Custom comparator and density paths take
+precedence. If the controller's default paths are absent, the launcher can
+resolve them from the full claim or provisioned worker directories. O2/J2
+requires four CPUs available to the verifier process.
 
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
 before the next Job is generated. The [controller publication workflow](.github/workflows/publish-bog84-controller.yml)
@@ -290,10 +292,11 @@ for the destination cluster. Set `BOG84_RETRY_WORKER_SSH` to the qualified
 worker so preflight can check scratch and the selected fixtures as UID 65532.
 
 If the failed Job has been collected, prepare the retry from the retained
-WorkflowRun and its O2 step. Recovery requires an infrastructure-error attempt,
-a digest-pinned verifier image, a static repository, branch and full commit SHA,
-and an explicit verifier timeout. The reconstructed Job uses the destination
-claim's verified scratch root at `/bog-workload`.
+WorkflowRun and its O2 step. Recovery accepts an infrastructure-error attempt
+or a rejection whose summary identifies a selected O2/J2 or O2/J3 journey that
+could not run. It requires a digest-pinned verifier image, a static repository,
+branch and full commit SHA, and an explicit verifier timeout. The reconstructed
+Job uses the destination claim's verified scratch root at `/bog-workload`.
 
 ```sh
 BOG84_RETRY_NAMESPACE=benchmarks \

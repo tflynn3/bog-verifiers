@@ -429,13 +429,18 @@ if [ -n "$prepare" ]; then
         # WorkflowRun status retains the verifier digest after the Job is collected.
         run=$(kube -n "$source_namespace" get workflowrun -o json -- "$job") || exit 2
         original=$(printf '%s\n' "$run" | jq -e --arg step "$workflow_step" --arg prepare "$prepare" '
-            def retryable($attempt):
+            def retryable($attempt; $params):
+                (($params.JOURNEYS // "") | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $selected |
                 $attempt.outcome == "InfrastructureError" or
-                ($prepare == "o1" and $attempt.outcome == "Rejected" and
+                ($attempt.outcome == "Rejected" and
                  # The aggregate exit remains a rejection when a sibling fails.
-                 # Only recover a rejected run if its summary lists J3 as unable to run.
+                 # Recover only when the summary identifies an affected journey.
                  (($attempt.diagnostic // "") |
-                  test("; [0-9]+ journey\\(s\\) could not run: (bog/8\\.4/O1/J[12], )*bog/8\\.4/O1/J3(, bog/8\\.4/O1/J[12])*[[:space:]]*$")));
+                  capture("; [0-9]+ journey\\(s\\) could not run: (?<ids>[^;]+)[[:space:]]*$") |
+                  .ids | split(",") | map(gsub("^\\s+|\\s+$"; "")) |
+                  any(.[]; . as $id | ($selected | index($id)) != null and
+                      (($prepare == "o1" and $id == "bog/8.4/O1/J3") or
+                       ($prepare == "o2" and ($id == "bog/8.4/O2/J2" or $id == "bog/8.4/O2/J3"))))) // false);
             .metadata as $meta |
             .spec as $spec |
             ([.status.steps[] | select(.name == $step)] | if length == 1 then .[0].verification else null end) as $status |
@@ -446,7 +451,7 @@ if [ -n "$prepare" ]; then
             if .kind == "WorkflowRun" and $spec.repositoryLease == null and
                ($source.inputsFrom // {} | length) == 0 and $source.verify.verifier == "bog-blackbox" and
                ($status.candidateCommit // "") == "" and
-               retryable($status.attempts[-1]) and
+               retryable($status.attempts[-1]; $params) and
                ($status.image // "" | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")) and
                ($params.REPOSITORY // "" | length) > 0 and ($params.BRANCH // "" | length) > 0 and
                ($params.COMMIT // "" | test("^[0-9a-f]{40}$")) and
@@ -904,7 +909,7 @@ if BOG84_RAW_SEARCH in ids:
         raise RuntimeError(f"missing or unreadable {BOG84_RAW_SEARCH} fixture: {fixture}")
 if ids & {"bog/8.4/O4/J2", BOG84_RAW_SEARCH}:
     parameter = "SLIPWAY_PARAM_BOG84_CLICKHOUSE"
-    os.environ[parameter] = bog84_clickhouse_path(os.environ, o4="bog/8.4/O4/J2" in ids) or ""
+    os.environ[parameter] = bog84_clickhouse_path(os.environ) or ""
     ch = tool("clickhouse", parameter)
     version = subprocess.check_output([ch, "local", "--version"], text=True, timeout=3)
     if not re.search(r"\b26\.12\.1\.1370\b", version):

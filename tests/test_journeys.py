@@ -128,6 +128,15 @@ class JourneysTest(unittest.TestCase):
             worker_layout=True, worker_root_env="BOG84_O4_WORKLOAD",
         )
 
+    def test_bog84_o2_j2_reaches_comparison_with_stale_controller_paths(self):
+        unmounted = Path(self.tmp.name).resolve() / "unmounted"
+        self.check_bog84_workload_setup(
+            (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],
+            worker_layout=True, worker_root_env="BOG84_O4_WORKLOAD", default_mount=unmounted,
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(unmounted),
+                     "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+        )
+
     @unittest.skipUnless(os.environ.get("BOG84_O1_JOB_SPEC"), "requires the patched kslip Job builder output")
     def test_bog84_managed_o1_job_launches_frozen_entrypoint(self):
         source = Path(os.environ["BOG84_O1_JOB_SPEC"])
@@ -1672,6 +1681,20 @@ class JourneysTest(unittest.TestCase):
         rejected = subprocess.run(portable_command, env=portable_env, capture_output=True, text=True, timeout=5)
         self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
         self.assertIn("expected a Bog 8.4 verifier step with an infrastructure error", rejected.stderr)
+        for failed_ids, recoverable in (
+            ("bog/8.4/O2/J2, bog/8.4/O2/J3", True),
+            ("bog/8.4/O2/J1", False),
+            ("bog/8.4/O2/J30", False),
+        ):
+            with self.subTest(failed_ids=failed_ids):
+                attempts[0]["diagnostic"] = (
+                    f"O2 rejected; {len(failed_ids.split(','))} journey(s) could not run: {failed_ids}"
+                )
+                workflow_file.write_text(json.dumps(workflow))
+                recovered_run = subprocess.run(portable_command, env=portable_env, capture_output=True,
+                                               text=True, timeout=5)
+                self.assertEqual(recovered_run.returncode, 0 if recoverable else 2, recovered_run.stderr)
+                self.assertEqual(recovered_run.stdout, portable.stdout if recoverable else "")
 
         # Check the running Pod as well as the Job. An admission webhook can
         # change what runs without changing the persisted Job template.
@@ -2732,6 +2755,8 @@ class JourneysTest(unittest.TestCase):
         cases = [
             ("", "", missing_mount, missing_mount, "check the density bundle at", False),
             ("", "", missing_mount, bundle, reached, True),
+            ("", str(missing_mount), missing_mount, bundle, reached, True),
+            ("", str(missing_mount), missing_mount, missing_mount, "check the density bundle at", False),
             ("", "", bundle / "clp", bundle, "missing or unreadable file", False),
             ("", str(bundle / "missing"), bundle, bundle, "check the density bundle at", False),
             ("", str(bundle), bundle, missing_mount, reached, True),

@@ -52,6 +52,7 @@ BOG84_VAR_TMP = Path("/var/tmp")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
+BOG84_CLICKHOUSE_MOUNT = "/bog-tools/clickhouse"
 BOG84_WORKER_DENSITY = BOG84_WORKER_SCRATCH.with_name("density")
 BOG84_WORKER_CLICKHOUSE = BOG84_WORKER_SCRATCH.with_name("tools") / "clickhouse"
 
@@ -71,9 +72,9 @@ def bog84_workload_roots(env):
     return (Path(mount), BOG84_WORKLOAD_MOUNT) if mount else (BOG84_WORKLOAD_MOUNT,)
 
 
-def bog84_clickhouse_path(env, *, o4=False):
+def bog84_clickhouse_path(env):
     value = env.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE") or env.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
-    default_missing = o4 and value == "/bog-tools/clickhouse" and not Path(value).exists()
+    default_missing = value == BOG84_CLICKHOUSE_MOUNT and not Path(value).exists()
     if default_missing or (not value and not shutil.which("clickhouse")):
         tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(env)]
         tools.append(bog84_worker_path(env, BOG84_WORKER_CLICKHOUSE))
@@ -93,7 +94,7 @@ def bog84_density_bundle(env):
         except FileNotFoundError:
             # The provisioned directory can also be exposed by a full claim
             # mount or directly on a native worker.
-            if configured or root.is_symlink():
+            if (configured and root != BOG84_DENSITY_MOUNT) or root.is_symlink():
                 raise
             bundles = [mount / "density" for mount in bog84_workload_roots(env)]
             bundles.append(bog84_worker_path(env, BOG84_WORKER_DENSITY))
@@ -273,9 +274,11 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
     bog84_o2 = journey_id in {BOG84_RAW_SEARCH, BOG84_DENSITY}
-    if bog84_o2 and not bog84_root:
+    if bog84_o2 and (not bog84_root or
+                     (Path(bog84_root) == BOG84_WORKLOAD_MOUNT and not BOG84_WORKLOAD_MOUNT.exists())):
         worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
-        bog84_root = next((path for path in (BOG84_WORKLOAD_MOUNT, worker_scratch) if path.is_dir()), None)
+        roots = (*bog84_workload_roots(os.environ), worker_scratch)
+        bog84_root = next((path for path in roots if path.is_dir()), bog84_root or None)
     if bog84_o2 and bog84_root:
         root = Path(bog84_root)
         if root in bog84_workload_roots(os.environ) and (root / "scratch").is_dir():
@@ -340,7 +343,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: qualification_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"}:
             clickhouse = "SLIPWAY_PARAM_BOG84_CLICKHOUSE"
-            value = bog84_clickhouse_path(os.environ, o4=bog84_o4_search)
+            value = bog84_clickhouse_path(os.environ)
             if value and value != os.environ.get(clickhouse):
                 env = dict(os.environ if env is None else env)
                 env[clickhouse] = value
