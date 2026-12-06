@@ -132,5 +132,15 @@ same one-CPU limit and no workload volume. Its source context has only the
 Kind control-plane node and lacks the workload claim. The retained run
 exports successfully with `--prepare-o4-run`, preserving the verifier
 digest and Bog commit. A retry requires a benchmark cluster with the worker
-and claim. The verifier entrypoint uses the provisioned ext4 mount for
-checkout and build scratch when the Job exposes `BOG84_O4_WORKLOAD`.
+and claim.
+
+Run `bog-journeys-check-o4-9d42d2b0-a7406e-5482` reproduced the stock kslip
+v0.3.1 Job with a one-CPU limit and no workload volume. Its retained
+WorkflowRun rendered a retry with four CPUs and the scratch and comparator
+mounts at the original verifier digest. The active cluster had only the
+Kind control-plane node and lacked the benchmark claim.
+
+When qualified ext4 scratch is available, the O4 entrypoint can stage the
+checkout and build there using the configured `BOG84_WORKDIR` parameter,
+the workload mount, or `TMPDIR`. A native Linux smoke test exercised both
+frozen entrypoints through CPU qualification into workload setup on ext4.

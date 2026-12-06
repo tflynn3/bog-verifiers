@@ -106,14 +106,31 @@ for tool in git go grep python3 timeout; do
   command -v "$tool" >/dev/null || infra "missing verifier tool: $tool"
 done
 work=
-if [ "$profile" = journeys ] && [ -n "${BOG84_O4_WORKLOAD:-}" ]; then
-  # Keep the checkout and build outputs on the provisioned workload volume.
-  # If it is unavailable, the normal workspace lets the runner report the
-  # affected journey IDs and diagnose the missing ext4 prerequisite.
-  if [ "$(findmnt -n -o FSTYPE --target "$BOG84_O4_WORKLOAD" 2>/dev/null)" = ext4 ]; then
-    work=$(mktemp -d "$BOG84_O4_WORKLOAD/bog-verify-XXXXXX") || work=
+if [ "$profile" = journeys ]; then
+  # A worker may expose qualified scratch without the controller's workload
+  # alias. Stage checkout and build there as well as the individual journeys.
+  o4=false
+  if printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
+    grep -Eq '(^|,)[[:space:]]*bog/8\.4/O4/J[12][[:space:]]*(,|$)'; then
+    o4=true
+  fi
+  scratch=${BOG84_O4_WORKLOAD:-}
+  if "$o4"; then
+    scratch=${SLIPWAY_PARAM_BOG84_WORKDIR:-${KSLIP_PARAM_BOG84_WORKDIR:-$scratch}}
+  fi
+  if [ -n "$scratch" ] || "$o4"; then
+    for root in "$scratch" /bog-workload "${TMPDIR:-}"; do
+      [ -n "$root" ] && [ -d "$root" ] || continue
+      [ "$(findmnt -n -o FSTYPE --target "$root" 2>/dev/null)" = ext4 ] || continue
+      if work=$(mktemp -d "$root/bog-verify-XXXXXX"); then
+        break
+      fi
+      work=
+    done
   fi
 fi
+# Keep the default workspace for reporting each journey's infrastructure error
+# when a qualified mount could not be used.
 [ -n "$work" ] || work=$(mktemp -d /tmp/bog-verify-XXXXXX) || infra 'cannot create verifier workspace'
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' HUP INT TERM

@@ -216,9 +216,10 @@ class JourneysTest(unittest.TestCase):
         workload = base / "workload"
         workload.mkdir()
         findmnt = base / "findmnt"
-        findmnt.write_text('#!/bin/sh\n[ "$5" = "$BOG84_O4_WORKLOAD" ] && printf "%s\\n" "$TEST_FILESYSTEM"\n')
+        findmnt.write_text('#!/bin/sh\n[ "$5" = "$TEST_WORKLOAD" ] && printf "%s\\n" "$TEST_FILESYSTEM"\n')
         findmnt.chmod(0o755)
         env["PATH"] = f"{base}{os.pathsep}{env['PATH']}"
+        env["TEST_WORKLOAD"] = str(workload)
         artifact_dir = base / "reports"
         artifact_dir.mkdir()
         for ids, extra in (
@@ -234,7 +235,15 @@ class JourneysTest(unittest.TestCase):
             }),
             (sorted(journeys.BOG84_O4_JOURNEYS), {
                 "BOG84_O4_WORKLOAD": str(workload), "TEST_FILESYSTEM": "overlay",
-                "EXPECTED_VERIFIER_ROOT": "/tmp",
+                "EXPECTED_VERIFIER_ROOT": "/tmp", "TMPDIR": "",
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "KSLIP_PARAM_BOG84_WORKDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload),
+            }),
+            (sorted(journeys.BOG84_O4_JOURNEYS), {
+                "TMPDIR": str(workload), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(workload),
             }),
         ):
             with self.subTest(ids=ids):
@@ -2032,6 +2041,14 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_uses_mounted_workload_with_overlay_verifier_workspace(self):
         self.check_bog84_workload_setup(
             (("400000", 4),), selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+        )
+
+    def test_bog84_o4_reaches_workload_setup_with_explicit_ext4_and_no_workload_alias(self):
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            native=native, selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+            job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload"},
         )
 
     def test_bog84_o4_missing_mount_and_overlay_report_both_infrastructure_errors(self):
