@@ -866,11 +866,38 @@ class JourneysTest(unittest.TestCase):
         subprocess.run(preflight, env=destination_env, check=True, capture_output=True, text=True, timeout=5)
         submit = [checker, "--retry-o4-run", "kagent", "o4-expired", "o4", "benchmarks"]
         submitted_file = source.parent / "submitted.json"
+        ssh = source.parent / "ssh"
+        ssh.write_text(dedent("""\
+            #!/bin/sh
+            for arg do
+                previous=${last:-}
+                last=$arg
+            done
+            [ "$previous" = ops@benchmark-worker ] || exit 91
+            case "$last" in
+                *"'BOG84_WORKLOAD_NODE=benchmark-worker'"*"'BOG84_WORKLOAD_ROOT=/data/bog-84'"*"'--check-o4'") ;;
+                *) exit 92 ;;
+            esac
+            grep -q 'UID 65532 cannot create private scratch' || exit 93
+            [ "${WORKER_FILESYSTEM:-ext4}" = ext4 ] || {
+                echo '/data/bog-84/scratch is on overlay and requires ext4' >&2
+                exit 2
+            }
+            echo 'worker scratch and comparator verified'
+            """))
+        ssh.chmod(0o755)
         submit_env = dict(destination_env, WORKFLOW_RUN=str(workflow_file), SUBMITTED_FILE=str(submitted_file),
-                          BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config")
+                          BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
+                          BOG84_RETRY_WORKER_SSH="ops@benchmark-worker")
+        overlay = subprocess.run(submit, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((overlay.returncode, overlay.stdout), (2, ""))
+        self.assertIn("scratch is on overlay and requires ext4", overlay.stderr)
+        self.assertFalse(submitted_file.exists())
         submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
         self.assertIn("O4 retry admission", submitted.stderr)
+        self.assertIn("worker scratch and comparator verified", submitted.stderr)
         [container] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         submitted_file.unlink()
         env = {entry["name"]: entry["value"] for entry in container["env"]}
@@ -1609,6 +1636,13 @@ class JourneysTest(unittest.TestCase):
         self.check_bog84_workload_setup((("native", 0),), native=True,
                                        selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
                                        job_env={"KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload"})
+
+    @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
+                         "requires the qualified Linux ext4 runner with four CPUs")
+    def test_bog84_native_o4_uses_ext4_verifier_workspace_without_pvc(self):
+        self.check_bog84_workload_setup((("native", 0),), native=True,
+                                       selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+                                       job_env={"TMP": "", "TEMP": ""}, managed_workdir=True)
 
     @unittest.skipUnless(os.environ.get("BOG84_NATIVE_SMOKE") == "1",
                          "requires the qualified Linux runner with four CPUs")

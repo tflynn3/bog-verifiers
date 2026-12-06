@@ -696,6 +696,28 @@ if [ -n "$retry_preflight" ]; then
         echo "O${retry_preflight#o} retry Pod admission must preserve writable /bog-workload, required fixture mounts, the selected journeys and pinned benchmark inputs, UID/GID 65532 and four-CPU benchmark provisioning" >&2
         exit 2
     fi
+    if [ "$retry_preflight" = o4 ] && [ -n "${BOG84_RETRY_WORKER_SSH:-}" ]; then
+        # A Bound claim and admitted mounts do not prove that the host path
+        # exists on ext4 or is writable by the verifier's numeric identity.
+        check=--check-scratch
+        if printf '%s\n' "$effective_job" | jq -e "$journey_params"'
+            .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
+            (journeys($env) | index("bog/8.4/O4/J2")) != null and
+            param($env; "BOG84_CLICKHOUSE") == "/bog-tools/clickhouse"
+        ' >/dev/null; then
+            check=--check-o4
+        fi
+        infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
+        probe=$(jq -nr --arg worker "$worker" --arg root "$workload_root" --arg check "$check" '
+            ["sudo", "-n", "env", "BOG84_WORKLOAD_NODE=" + $worker, "BOG84_O2_NODE=" + $worker,
+             "BOG84_WORKLOAD_ROOT=" + $root, "timeout", "-k", "1s", "12s", "sh", "-s", "--", $check]
+            | @sh') || exit 2
+        if ! ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+            -- "$BOG84_RETRY_WORKER_SSH" "$probe" < "$infra/provision_bog84_o4.sh"; then
+            echo "O4 retry could not verify worker inputs at $workload_root on $worker ($check)" >&2
+            exit 2
+        fi
+    fi
     echo "Bog 8.4 O${retry_preflight#o} retry admission, Job resources, worker and claim verified in $namespace"
     exit 0
 fi
