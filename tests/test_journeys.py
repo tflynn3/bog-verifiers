@@ -2420,6 +2420,17 @@ class JourneysTest(unittest.TestCase):
             job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount)},
         )
 
+    def test_bog84_o4_workdir_only_finds_scratch_and_clickhouse(self):
+        claim = Path(self.tmp.name).resolve() / "workload"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        for workdir in (claim, claim / "scratch"):
+            with self.subTest(workdir=workdir):
+                self.check_bog84_workload_setup(
+                    (("native", 0),) if native else (("400000", 4),), native=native,
+                    selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+                    worker_root_env=None, job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(workdir)},
+                )
+
     def test_bog84_o4_reaches_workload_setup_with_explicit_ext4_and_no_workload_alias(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         self.check_bog84_workload_setup(

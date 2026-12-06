@@ -72,11 +72,19 @@ def bog84_workload_roots(env):
     return (Path(mount), BOG84_WORKLOAD_MOUNT) if mount else (BOG84_WORKLOAD_MOUNT,)
 
 
+def bog84_workdir(env):
+    return env.get(BOG84_WORKDIR_PARAM) or env.get("KSLIP_PARAM_BOG84_WORKDIR")
+
+
 def bog84_clickhouse_path(env):
     value = env.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE") or env.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
     default_missing = value == BOG84_CLICKHOUSE_MOUNT and not Path(value).exists()
     if default_missing or (not value and not shutil.which("clickhouse")):
-        tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(env)]
+        roots = bog84_workload_roots(env)
+        if configured := bog84_workdir(env):
+            workdir = Path(configured)
+            roots = (workdir.parent if workdir.name == "scratch" else workdir, *roots)
+        tools = [mount / "tools" / "clickhouse" for mount in dict.fromkeys(roots)]
         tools.append(bog84_worker_path(env, BOG84_WORKER_CLICKHOUSE))
         return next((executable for path in tools if (executable := shutil.which(str(path)))), value)
     return value
@@ -180,7 +188,7 @@ def bog83_ext4_workspace(work=None):
 
 def bog84_intake_workspace(work=None, *, staging=False, local_intake=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
-    configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+    configured = bog84_workdir(os.environ)
     workload_mounts = bog84_workload_roots(os.environ)
     worker_root = bog84_worker_root(os.environ)
     if worker_root:
@@ -284,7 +292,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     bog84_local = journey_id in BOG84_BENCHMARKS and (journey_id != BOG84_INTAKE or qualification_host == "bog-linux-01")
     explicit_bog84_root = None
     if journey_id in BOG84_BENCHMARKS:
-        explicit_bog84_root = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
+        explicit_bog84_root = bog84_workdir(os.environ)
     bog84_root = explicit_bog84_root
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
