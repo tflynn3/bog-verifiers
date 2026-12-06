@@ -52,16 +52,24 @@ BOG84_VAR_TMP = Path("/var/tmp")
 BOG84_O4_CPU_ERROR = "qualification requires four CPUs"
 BOG84_DENSITY_PARAM = "SLIPWAY_PARAM_BOG84_DENSITY"
 BOG84_DENSITY_MOUNT = Path("/fixtures/density")
+BOG84_WORKER_DENSITY = BOG84_WORKER_SCRATCH.with_name("density")
 
 
 def bog84_density_bundle(env):
     """Resolve and check the launch inputs without repeating the frozen SHA-256 check."""
-    root = Path(env.get(BOG84_DENSITY_PARAM) or env.get("KSLIP_PARAM_BOG84_DENSITY")
-                or BOG84_DENSITY_MOUNT)
+    configured = env.get(BOG84_DENSITY_PARAM) or env.get("KSLIP_PARAM_BOG84_DENSITY")
+    root = Path(configured) if configured else BOG84_DENSITY_MOUNT
     if not shutil.which("sha256sum", path=env.get("PATH")):
         raise ValueError("O2/J3 requires sha256sum on PATH")
     try:
-        root = root.resolve(strict=True)
+        try:
+            root = root.resolve(strict=True)
+        except FileNotFoundError:
+            # The same provisioned directory is directly visible on a native worker.
+            # An explicit path or an existing mount remains authoritative.
+            if configured or root.is_symlink() or not BOG84_WORKER_DENSITY.is_dir():
+                raise
+            root = BOG84_WORKER_DENSITY.resolve(strict=True)
         for name in ("SHA256SUMS", "density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst"):
             entry = root / name
             if not entry.is_file() or not os.access(entry, os.R_OK):
@@ -188,6 +196,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     bog84_root = explicit_bog84_root
     if bog84_local and not bog84_root:
         bog84_root = os.environ.get(BOG84_O4_WORKLOAD_ENV)
+    bog84_o2 = journey_id in {BOG84_RAW_SEARCH, BOG84_DENSITY}
+    if bog84_o2 and not bog84_root and BOG84_WORKLOAD_MOUNT.is_dir():
+        bog84_root = BOG84_WORKLOAD_MOUNT
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
     managed_o4_search = bog84_o4_search and (
@@ -215,7 +226,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                       f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                       f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
-        elif bog84_local_intake or bog84_o4_search:
+        elif bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
             workspace_kind = "writable ext4" if require_ext4 else "writable"
             detail = (f"; check the patched controller and bog-84-workload claim mounted at "
                       f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a {workspace_kind} "
@@ -249,7 +260,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             env = dict(os.environ, **{BOG83_HOST_PARAM: host, BOG83_WORKDIR_PARAM: tmp})
         if bog84_root or bog84_local_intake or bog84_o4_search:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
-        if bog84_local_intake or bog84_o4_search:
+        if bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
             env["TMPDIR"] = tmp
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: bog84_host})

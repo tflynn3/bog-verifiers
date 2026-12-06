@@ -68,6 +68,12 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_frozen_entry_points_reach_workload_setup_with_four_cpus(self):
         self.check_bog84_workload_setup((("100000", 4), ("400000", 3), ("400000", 4), ("400000", 5)))
 
+    def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
+        self.check_bog84_workload_setup(
+            (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],
+            job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": ""}, standard_mount=True,
+        )
+
     def test_bog84_capture_retries_incomplete_du_and_reports_other_errors(self):
         registry = journeys.load_registry(ROOT / "journeys")
         smoke = dedent("""\
@@ -1703,6 +1709,7 @@ class JourneysTest(unittest.TestCase):
                 if journey == "bog/8.4/O2/J2":
                     assert date == "default"
                     assert os.environ["SLIPWAY_PARAM_BOG84_CLICKHOUSE"] == "/bog-tools/clickhouse"
+                    assert Path(os.environ["TMPDIR"]) == work == Path(tempfile.gettempdir())
                     row = b'{"ts":"2026-01-02T00:00:00Z","line":"fixture row"}'
                     return [b"\\n".join([row] * 202)] * 1000
                 assert date == "dec04"
@@ -1959,24 +1966,28 @@ class JourneysTest(unittest.TestCase):
         admitted_path = str(bundle) if parameter == "/fixtures/density" else parameter
         missing_mount = bundle.parent / "unmounted-density"
         cases = [
-            ("", "", missing_mount, "check the density bundle at", False),
-            ("", str(bundle / "missing"), bundle, "check the density bundle at", False),
-            ("", str(bundle), bundle, reached, True),
-            (str(bundle), str(bundle / "ignored"), bundle, reached, True),
-            ("", "", bundle, reached, True),
+            ("", "", missing_mount, missing_mount, "check the density bundle at", False),
+            ("", "", missing_mount, bundle, reached, True),
+            ("", "", bundle / "clp", bundle, "missing or unreadable file", False),
+            ("", str(bundle / "missing"), bundle, bundle, "check the density bundle at", False),
+            ("", str(bundle), bundle, missing_mount, reached, True),
+            (str(bundle), str(bundle / "ignored"), bundle, missing_mount, reached, True),
+            ("", "", bundle, missing_mount, reached, True),
         ]
         if admitted_path is not None:
-            cases.append(("", admitted_path, bundle, reached, True))
-        for canonical, managed, default_mount, expected, launched in cases:
+            cases.append(("", admitted_path, bundle, missing_mount, reached, True))
+        for canonical, managed, default_mount, worker_bundle, expected, launched in cases:
             launch_env = dict(job_env or {})
             for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR"):
                 if launch_env.get(name) == "/bog-workload":
                     launch_env[name] = str(bundle.parent)
-            with self.subTest(canonical=canonical, managed=managed, default_mount=default_mount), \
+            with self.subTest(canonical=canonical, managed=managed, default_mount=default_mount,
+                              worker_bundle=worker_bundle), \
                  patch.dict(os.environ, {**launch_env, "BOG84_O4_WORKLOAD": str(bundle.parent),
                                          "KSLIP_PARAM_BOG84_DENSITY": managed,
                                          "SLIPWAY_PARAM_BOG84_DENSITY": canonical}), \
                  patch.object(journeys, "BOG84_DENSITY_MOUNT", default_mount), \
+                 patch.object(journeys, "BOG84_WORKER_DENSITY", worker_bundle), \
                  patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
                 result, = journeys.run_journeys(["bog/8.4/O2/J3"], registry, self.binary,
                                                 directory=directory, timeout=5)

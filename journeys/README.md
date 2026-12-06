@@ -320,5 +320,6 @@ verifies traversal and checksums as UID and GID 65532, the same IDs used by
 the Job. The provisioner runs the same checks before publishing.
 The patched controller mounts this subdirectory read-only at
 `/fixtures/density`. An explicit `bog84_density` Job parameter selects a
-bundle already mounted at that path inside the verifier. For native runs,
-set `SLIPWAY_PARAM_BOG84_DENSITY` to the generated bundle directory.
+bundle already mounted at that path inside the verifier. Native runs can
+use the provisioned `/srv/bog-84-workload/density` directory when the default
+mount is absent. Set `SLIPWAY_PARAM_BOG84_DENSITY` for another bundle location.
