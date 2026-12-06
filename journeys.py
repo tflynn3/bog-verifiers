@@ -154,7 +154,7 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_intake_workspace(work=None):
+def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if configured:
@@ -185,6 +185,8 @@ def bog84_intake_workspace(work=None):
                 ["findmnt", "-n", "-o", "FSTYPE", "--target", str(candidate)], text=True, timeout=3,
             ).strip()
             if filesystem == "ext4":
+                if staging:
+                    return tempfile.mkdtemp(prefix="bog-verify-", dir=candidate)
                 return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=candidate)
             checked.append(f"{candidate} is {filesystem}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -232,19 +234,17 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         else:
             workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        detail = ""
+        diagnostic = str(exc)
         if local_ext4:
-            detail = (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
-                      f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
-                      f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
+            diagnostic += (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
+                           f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
+                           f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
         elif bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
             workspace_kind = "writable ext4" if require_ext4 else "writable"
-            detail = (f"; check the patched controller and bog-84-workload claim mounted at "
-                      f"{BOG84_WORKLOAD_MOUNT} on bog-linux-01, or provision a {workspace_kind} "
-                      f"directory via {BOG84_WORKDIR_PARAM}, the runner's temporary directory, "
-                      "the verifier workspace, or the configured artifact directory")
+            diagnostic = (f"mount the bog-84-workload claim at {BOG84_WORKLOAD_MOUNT} on bog-linux-01 "
+                          f"or set {BOG84_WORKDIR_PARAM} to a {workspace_kind} directory; {exc}")
         return {"name": journey_id, "status": "infra_error", **extra,
-                "diagnostic": f"harness error: cannot create journey workspace: {exc}{detail}"}
+                "diagnostic": f"harness error: cannot create journey workspace: {diagnostic}"}
     with workspace as tmp:
         command = [sys.executable, "-B"]
         if observed:

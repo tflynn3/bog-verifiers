@@ -204,7 +204,7 @@ class JourneysTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("timeout"), "requires GNU timeout for verify.sh")
     def test_kslip_job_inputs_reach_journeys_profile(self):
-        base = Path(self.tmp.name)
+        base = Path(self.tmp.name).resolve()
         repo = base / "source"
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
         subprocess.run(
@@ -213,6 +213,9 @@ class JourneysTest(unittest.TestCase):
         )
         commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         shutil.copy2(ROOT / "verify.sh", base)
+        shutil.copy2(ROOT / "journeys.py", base)
+        (base / "infrastructure").mkdir()
+        shutil.copy2(ROOT / "infrastructure/bog83_j1.py", base / "infrastructure")
         (base / "verify.py").write_text(dedent("""\
             import os
             import sys
@@ -232,6 +235,8 @@ class JourneysTest(unittest.TestCase):
                 assert (Path(checkout) / ".git").is_dir()
                 if expected_root := os.environ.get("EXPECTED_VERIFIER_ROOT"):
                     assert Path(work).parent == Path(expected_root), work
+                if os.environ.get("EXPECTED_VERIFIER_TMP"):
+                    assert os.environ["TMPDIR"] == os.environ["GOTMPDIR"] == work
                 (Path(work) / "passed").write_text("smoke passed")
             """))
         env = {name: value for name, value in os.environ.items()
@@ -245,6 +250,9 @@ class JourneysTest(unittest.TestCase):
         findmnt.chmod(0o755)
         env["PATH"] = f"{base}{os.pathsep}{env['PATH']}"
         env["TEST_WORKLOAD"] = str(workload)
+        worker_root = base / "native-worker"
+        worker_scratch = worker_root / "scratch"
+        worker_scratch.mkdir(parents=True)
         artifact_dir = base / "reports"
         artifact_dir.mkdir()
         for ids, extra in (
@@ -252,6 +260,16 @@ class JourneysTest(unittest.TestCase):
             ([journeys.BOG84_INTAKE], {
                 "KSLIP_PARAM_BOG84_WORKDIR": str(workload), "TEST_FILESYSTEM": "ext4",
                 "EXPECTED_VERIFIER_ROOT": str(workload),
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "BOG84_WORKLOAD_ROOT": str(worker_root), "TMPDIR": str(workload),
+                "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": str(worker_scratch), "EXPECTED_VERIFIER_TMP": "1",
+            }),
+            ([journeys.BOG84_INTAKE], {
+                "BOG84_WORKLOAD_ROOT": str(worker_root), "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
+                "TEST_WORKLOAD": str(worker_scratch), "TEST_FILESYSTEM": "ext4",
+                "EXPECTED_VERIFIER_ROOT": "/tmp",
             }),
             ([journeys.BOG84_INTAKE], {
                 "KSLIP_PARAM_BOG84_HOST": "gcp-us-central1", "KSLIP_PARAM_BOG84_WORKDIR": str(workload),
@@ -282,10 +300,11 @@ class JourneysTest(unittest.TestCase):
             with self.subTest(ids=ids):
                 selected = ",".join(ids)
                 proc = subprocess.run([str(base / "verify.sh")],
-                                      env=dict(env, KSLIP_PARAM_JOURNEYS=selected, **extra),
+                                      env={**env, "KSLIP_PARAM_JOURNEYS": selected, **extra},
                                       capture_output=True, text=True, timeout=10)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(list(workload.iterdir()), [])
+                self.assertEqual(list(worker_scratch.iterdir()), [])
                 if "KSLIP_PARAM_ARTIFACT_DIR" in extra:
                     [report] = artifact_dir.glob("bog-verify-*/result.json")
                     self.assertEqual(report.read_text(), selected)
@@ -2033,6 +2052,11 @@ class JourneysTest(unittest.TestCase):
                              "SLIPWAY_PARAM_ARTIFACT_DIR": "", "KSLIP_PARAM_ARTIFACT_DIR": ""},
                     fallback=fallback,
                 )
+
+    def test_bog84_o1_j3_reaches_intake_with_custom_worker_scratch(self):
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], worker_layout=True,
+        )
 
     def test_bog84_local_intake_uses_ext4_artifact_mount_when_workload_mount_is_missing(self):
         self.check_bog84_workload_setup((("400000", 4),),

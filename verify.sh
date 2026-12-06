@@ -120,9 +120,25 @@ if [ "$profile" = journeys ]; then
   fi
   scratch=${BOG84_O4_WORKLOAD:-}
   if "$local_benchmark"; then
-    scratch=${SLIPWAY_PARAM_BOG84_WORKDIR:-${KSLIP_PARAM_BOG84_WORKDIR:-$scratch}}
-  fi
-  if [ -n "$scratch" ] || "$local_benchmark"; then
+    # Use the same ext4 candidates and explicit-override rules as the journey
+    # launcher. If none qualify, let the launcher report the failed probes.
+    if work=$(python3 -B - "$verifier_dir" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from journeys import bog84_intake_workspace
+
+try:
+    print(bog84_intake_workspace(staging=True))
+except ValueError:
+    sys.exit(2)
+PY
+    ); then
+      export TMPDIR="$work" GOTMPDIR="$work"
+    else
+      work=
+    fi
+  elif [ -n "$scratch" ]; then
     for root in "$scratch" /bog-workload "${TMPDIR:-}"; do
       [ -n "$root" ] && [ -d "$root" ] || continue
       [ "$(findmnt -n -o FSTYPE --target "$root" 2>/dev/null)" = ext4 ] || continue
