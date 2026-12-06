@@ -178,7 +178,7 @@ def bog83_ext4_workspace(work=None):
     raise ValueError("journey work directory must be on ext4 or overlay and writable: " + ", ".join(problems))
 
 
-def bog84_intake_workspace(work=None, *, staging=False):
+def bog84_intake_workspace(work=None, *, staging=False, local_intake=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     workload_mounts = bog84_workload_roots(os.environ)
@@ -189,6 +189,10 @@ def bog84_intake_workspace(work=None, *, staging=False):
         workload_mounts = (*workload_mounts, Path(worker_root))
     mounts = [Path(configured)] if configured else workload_mounts
     controller_default = configured and Path(configured) == BOG84_WORKLOAD_MOUNT
+    # Managed O1 Jobs can carry a stale child path after the scratch claim is
+    # remounted. Only recover through the workload mount and its known aliases.
+    if local_intake and configured and BOG84_WORKLOAD_MOUNT in Path(configured).parents:
+        mounts = (Path(configured), *workload_mounts)
     if controller_default:
         # The default path can be absent or an overlay directory in the image
         # when the provisioned volume is mounted under a different alias.
@@ -298,7 +302,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     extra = {"host": host} if observed else {}
     try:
         if require_ext4:
-            workspace = bog84_intake_workspace(work)
+            workspace = bog84_intake_workspace(work, local_intake=journey_id == BOG84_INTAKE)
         elif bog84_o4_search and not explicit_bog84_root:
             # Share O4's provisioned scratch discovery. Standalone raw search
             # without a workload mount can still use ordinary temporary storage.
@@ -501,7 +505,7 @@ def main(source, work, sha, verify):
     if all(bog84_requires_ext4(journey_id, qualification_host) for journey_id in ids):
         (work / "stage").write_text("qualify Bog 8.4 scratch")
         try:
-            with bog84_intake_workspace(work):
+            with bog84_intake_workspace(work, local_intake=BOG84_INTAKE in ids):
                 pass
         except (OSError, ValueError) as exc:
             result["suites"] = [{"name": journey_id, "status": "infra_error",

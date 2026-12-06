@@ -135,6 +135,24 @@ class JourneysTest(unittest.TestCase):
                      "SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT": ""},
         )
 
+    def test_bog84_local_intake_uses_qualified_claim_when_configured_child_is_gone(self):
+        mount = Path(self.tmp.name).resolve() / "workload"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE], standard_mount=True,
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount / "old-scratch")},
+        )
+
+    def test_bog84_local_intake_stale_child_does_not_allow_overlay(self):
+        work = Path(self.tmp.name).resolve()
+        mount = work / "unmounted"
+        mount.mkdir()
+        self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE], {
+            "KSLIP_PARAM_MODE": "journeys",
+            "KSLIP_PARAM_BOG84_WORKDIR": str(mount / "old-scratch"),
+        }, expected_overlay=mount)
+
     def test_bog84_o2_j2_uses_mounted_scratch_without_workspace_aliases(self):
         self.check_bog84_workload_setup(
             (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],
@@ -417,6 +435,10 @@ class JourneysTest(unittest.TestCase):
             }),
         ]
         if not Path("/bog-workload").exists():
+            cases.append(([journeys.BOG84_INTAKE], {
+                "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload/old-scratch", "BOG84_O4_WORKLOAD": str(workload),
+                "TEST_FILESYSTEM": "ext4", "EXPECTED_VERIFIER_ROOT": str(workload), "EXPECTED_VERIFIER_TMP": "1",
+            }))
             cases.append((sorted(journeys.BOG84_O4_JOURNEYS), {
                 "KSLIP_PARAM_BOG84_WORKDIR": "/bog-workload", "KSLIP_PARAM_ARTIFACT_DIR": "/bog-workload",
                 "KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(worker_root), "TEST_WORKLOAD": str(worker_scratch),

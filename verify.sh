@@ -110,27 +110,29 @@ artifact_root=${SLIPWAY_PARAM_ARTIFACT_DIR:-}
 if [ "$profile" = journeys ]; then
   # A worker may expose qualified scratch without the controller's workload
   # alias. Stage checkout and build there as well as the individual journeys.
+  local_intake=false
   local_benchmark=false
-  if printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
-    grep -Eq '(^|,)[[:space:]]*bog/8\.4/(O2/J[23]|O4/J[12])[[:space:]]*(,|$)'; then
-    local_benchmark=true
-  elif [ "${SLIPWAY_PARAM_BOG84_HOST:-${KSLIP_PARAM_BOG84_HOST:-bog-linux-01}}" = bog-linux-01 ] &&
+  if [ "${SLIPWAY_PARAM_BOG84_HOST:-${KSLIP_PARAM_BOG84_HOST:-bog-linux-01}}" = bog-linux-01 ] &&
     printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
       grep -Eq '(^|,)[[:space:]]*bog/8\.4/O1/J3[[:space:]]*(,|$)'; then
+    local_intake=true
+    local_benchmark=true
+  elif printf '%s\n' "$SLIPWAY_PARAM_JOURNEYS" |
+    grep -Eq '(^|,)[[:space:]]*bog/8\.4/(O2/J[23]|O4/J[12])[[:space:]]*(,|$)'; then
     local_benchmark=true
   fi
   scratch=${BOG84_O4_WORKLOAD:-}
   if "$local_benchmark"; then
     # Use the same ext4 candidates and explicit-override rules as the journey
     # launcher. If none qualify, let the launcher report the failed probes.
-    if work=$(python3 -B - "$verifier_dir" <<'PY'
+    if work=$(python3 -B - "$verifier_dir" "$local_intake" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[1])
 from journeys import bog84_intake_workspace
 
 try:
-    print(bog84_intake_workspace(staging=True))
+    print(bog84_intake_workspace(staging=True, local_intake=sys.argv[2] == "true"))
 except ValueError:
     sys.exit(2)
 PY
