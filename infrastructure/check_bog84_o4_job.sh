@@ -460,10 +460,14 @@ if [ -n "$prepare" ]; then
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
         if $prepare == "o1" or $prepare == "o2" or $prepare == "o4" then
+            .spec.template.spec as $pod |
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
+                 param($env; "BOG84_WORKDIR") as $scratch |
                  if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
-                    param($env; "BOG84_WORKDIR") == "" then
+                    ($scratch == "" or ($prepare == "o4" and (writable_mount($pod; .; $scratch) | not))) then
+                     # A failed Job can point explicitly at overlay or a host
+                     # path that has no mount in the retry. Use the scratch PVC.
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
                  elif $prepare == "o1" or $prepare == "o2" then
                      set_param_aliases("BOG84_WORKDIR"; param($env; "BOG84_WORKDIR"))

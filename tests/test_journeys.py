@@ -797,15 +797,28 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
                 self.assertIn("mirror of the original verifier image digest", blocked.stderr)
 
-        for selected in ids:
+        for selected in ([ids[0]], [ids[1]], ids):
             with self.subTest(unmounted_workspace=selected):
-                params = dict(inputs, KSLIP_PARAM_JOURNEYS=selected, KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay")
+                params = dict(inputs, KSLIP_PARAM_JOURNEYS=",".join(selected),
+                              KSLIP_PARAM_BOG84_WORKDIR="/tmp/overlay",
+                              SLIPWAY_PARAM_BOG84_WORKDIR="/srv/bog-84-workload/scratch")
                 verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
                 source.write_text(json.dumps(job))
-                blocked = subprocess.run(command, capture_output=True, text=True, timeout=5)
-                self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
-                self.assertIn(f"{selected.removeprefix('bog/8.4/')} workspace override /tmp/overlay "
-                              "must point to a writable ext4 mount", blocked.stderr)
+                repaired = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+                [verifier] = json.loads(repaired.stdout)["spec"]["template"]["spec"]["containers"]
+                env = {item["name"]: item["value"] for item in verifier["env"]}
+                self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
+                self.check_bog84_workload_setup((("400000", 4),), selected_ids=selected, job_env=env)
+
+        params = dict(inputs, KSLIP_PARAM_BOG84_WORKDIR="/bog-workload/private")
+        verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
+        source.write_text(json.dumps(job))
+        repaired = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        [verifier] = json.loads(repaired.stdout)["spec"]["template"]["spec"]["containers"]
+        env = {item["name"]: item["value"] for item in verifier["env"]}
+        self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload/private")
+        self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload/private")
 
         params = dict(inputs, KSLIP_PARAM_BOG84_HOST="benchmark-worker")
         verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]

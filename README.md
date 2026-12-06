@@ -284,7 +284,9 @@ retained WorkflowRun step. Recovery requires a final infrastructure error, a
 digest-pinned verifier image, and static repository, branch, and commit inputs.
 Standalone O4 retries carry matching KSLIP and Slipway inputs so the selection
 and tools reach the pinned verifier even when it starts directly. They place
-temporary tool files and artifacts on the mounted workload volume.
+temporary tool files and artifacts on the mounted workload volume. If the
+failed Job's workspace has no writable mount in the retry, preparation
+reassigns both workspace parameters to `/bog-workload`.
 
 ```sh
 infrastructure/check_bog84_o4_job.sh --prepare-o4-run kagent WORKFLOWRUN o4 > retry.json
