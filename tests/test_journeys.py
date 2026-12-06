@@ -120,6 +120,12 @@ class JourneysTest(unittest.TestCase):
                 (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH], worker_layout=True,
             )
 
+    def test_bog84_o2_j2_reaches_comparison_from_full_workload_mount(self):
+        self.check_bog84_workload_setup(
+            (("100000", 4), ("400000", 4)), selected_ids=[journeys.BOG84_RAW_SEARCH],
+            worker_layout=True, worker_root_env="BOG84_O4_WORKLOAD",
+        )
+
     @unittest.skipUnless(os.environ.get("BOG84_O1_JOB_SPEC"), "requires the patched kslip Job builder output")
     def test_bog84_managed_o1_job_launches_frozen_entrypoint(self):
         source = Path(os.environ["BOG84_O1_JOB_SPEC"])
@@ -2630,6 +2636,8 @@ class JourneysTest(unittest.TestCase):
         parameter = (job_env or {}).get("KSLIP_PARAM_BOG84_DENSITY")
         admitted_path = str(bundle) if parameter == "/fixtures/density" else parameter
         missing_mount = bundle.parent / "unmounted-density"
+        scratch_mount = bundle.parent / "scratch-only"
+        scratch_mount.mkdir()
         cases = [
             ("", "", missing_mount, missing_mount, "check the density bundle at", False),
             ("", "", missing_mount, bundle, reached, True),
@@ -2648,7 +2656,7 @@ class JourneysTest(unittest.TestCase):
                     launch_env[name] = str(bundle.parent)
             with self.subTest(canonical=canonical, managed=managed, default_mount=default_mount,
                               worker_bundle=worker_bundle), \
-                 patch.dict(os.environ, {**launch_env, "BOG84_O4_WORKLOAD": str(bundle.parent),
+                 patch.dict(os.environ, {**launch_env, "BOG84_O4_WORKLOAD": str(scratch_mount),
                                          "KSLIP_PARAM_BOG84_DENSITY": managed,
                                          "SLIPWAY_PARAM_BOG84_DENSITY": canonical}), \
                  patch.object(journeys, "BOG84_DENSITY_MOUNT", default_mount), \
@@ -2662,6 +2670,23 @@ class JourneysTest(unittest.TestCase):
 
         scratch = bundle.parent / "scratch"
         scratch.mkdir()
+        if bundle.name == "density":
+            for alias in ("", str(bundle.parent)):
+                with self.subTest(full_claim_alias=alias), \
+                     patch.dict(os.environ, {"BOG84_O4_WORKLOAD": alias,
+                                             "EXPECTED_DENSITY_SCRATCH": str(scratch.resolve()),
+                                             "SLIPWAY_PARAM_BOG84_WORKDIR": "", "KSLIP_PARAM_BOG84_WORKDIR": "",
+                                             "SLIPWAY_PARAM_BOG84_DENSITY": "", "KSLIP_PARAM_BOG84_DENSITY": ""}), \
+                     patch.object(journeys, "BOG84_WORKLOAD_MOUNT", missing_mount if alias else bundle.parent), \
+                     patch.object(journeys, "BOG84_DENSITY_MOUNT", missing_mount), \
+                     patch.object(journeys, "BOG84_WORKER_DENSITY", missing_mount), \
+                     patch.object(journeys.subprocess, "run", side_effect=start_child) as child:
+                    result, = journeys.run_journeys([journeys.BOG84_DENSITY], registry, self.binary,
+                                                    directory=directory, timeout=5)
+                    child.assert_called_once()
+                    self.assertEqual(result["status"], "infra_error", result)
+                    self.assertIn(reached, result["diagnostic"])
+
         with patch.dict(os.environ, {"BOG84_WORKLOAD_ROOT": str(bundle.parent),
                                      "BOG84_O4_WORKLOAD": "", "EXPECTED_DENSITY_SCRATCH": str(scratch.resolve()),
                                      "SLIPWAY_PARAM_BOG84_WORKDIR": "", "KSLIP_PARAM_BOG84_WORKDIR": "",

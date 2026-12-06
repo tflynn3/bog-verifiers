@@ -62,8 +62,8 @@ def bog84_worker_path(env, default):
     return Path(root) / default.relative_to(BOG84_WORKER_SCRATCH.parent) if root else default
 
 
-def bog84_workload_roots():
-    mount = os.environ.get(BOG84_O4_WORKLOAD_ENV)
+def bog84_workload_roots(env):
+    mount = env.get(BOG84_O4_WORKLOAD_ENV)
     return (Path(mount), BOG84_WORKLOAD_MOUNT) if mount else (BOG84_WORKLOAD_MOUNT,)
 
 
@@ -77,14 +77,17 @@ def bog84_density_bundle(env):
         try:
             root = root.resolve(strict=True)
         except FileNotFoundError:
-            # The same provisioned directory is directly visible on a native worker.
-            # An explicit path or an existing mount remains authoritative.
+            # The provisioned directory can also be exposed by a full claim
+            # mount or directly on a native worker.
             if configured or root.is_symlink():
                 raise
-            worker_bundle = bog84_worker_path(env, BOG84_WORKER_DENSITY)
-            if not worker_bundle.is_dir():
+            bundles = [mount / "density" for mount in bog84_workload_roots(env)]
+            bundles.append(bog84_worker_path(env, BOG84_WORKER_DENSITY))
+            bundle = next((path for path in bundles if path.exists() or path.is_symlink()), None)
+            if bundle is None:
                 raise
-            root = worker_bundle.resolve(strict=True)
+            root = bundle
+            root = root.resolve(strict=True)
         for name in ("SHA256SUMS", "density.json", "density.ndjson", "prefix-3.zst", "prefix-19.zst"):
             entry = root / name
             if not entry.is_file() or not os.access(entry, os.R_OK):
@@ -168,11 +171,11 @@ def bog84_intake_workspace(work=None, *, staging=False):
         roots = [root]
         # The controller uses this path for both the scratch-only mount and
         # a mount of the entire claim. In the latter, only scratch is writable.
-        if root == BOG84_WORKLOAD_MOUNT and (root / "scratch").is_dir():
+        if root in bog84_workload_roots(os.environ) and (root / "scratch").is_dir():
             roots.insert(0, root / "scratch")
     else:
         roots = []
-        for mount in bog84_workload_roots():
+        for mount in bog84_workload_roots(os.environ):
             # A Job can mount the full provisioned tree or just its scratch subpath.
             if (mount / "scratch").is_dir():
                 roots.append(mount / "scratch")
@@ -253,6 +256,10 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     if bog84_o2 and not bog84_root:
         worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
         bog84_root = next((path for path in (BOG84_WORKLOAD_MOUNT, worker_scratch) if path.is_dir()), None)
+    if bog84_o2 and bog84_root:
+        root = Path(bog84_root)
+        if root in bog84_workload_roots(os.environ) and (root / "scratch").is_dir():
+            bog84_root = root / "scratch"
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
     require_ext4 = bog84_requires_ext4(journey_id, qualification_host)
@@ -314,7 +321,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
             value = os.environ.get("KSLIP_PARAM_BOG84_CLICKHOUSE")
             if not value and not shutil.which("clickhouse"):
-                tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots()]
+                tools = [mount / "tools" / "clickhouse" for mount in bog84_workload_roots(os.environ)]
                 tools.append(bog84_worker_path(os.environ, BOG84_WORKER_CLICKHOUSE))
                 value = next((executable for path in tools if (executable := shutil.which(str(path)))), None)
             if value:
@@ -391,6 +398,9 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
             else:
                 diagnostic += ("; check the new Job's four-CPU request and limit and the rollout of "
                                "the patched kslip controller")
+                if bog84_o2:
+                    diagnostic += ("; inspect the Job with infrastructure/check_bog84_o4_job.sh --runtime"
+                                   " or prepare a four-CPU retry with --prepare-o2-run")
         return {"name": journey_id, "status": "infra_error", "seconds": seconds,
                 "diagnostic": diagnostic, **extra}
 

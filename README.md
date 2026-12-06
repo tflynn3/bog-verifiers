@@ -224,7 +224,9 @@ sudo infrastructure/provision_bog84_o4.sh --check-o2
 On a native Linux runner, the verifier can discover those same inputs in
 `/srv/bog-84-workload` or the worker root set in `BOG84_WORKLOAD_ROOT`.
 It uses the provisioned `scratch` directory when `/bog-workload` and an
-explicit workspace are absent. Explicit comparator and density parameters
+explicit workspace are absent. A full workload claim mounted at
+`/bog-workload` or `BOG84_O4_WORKLOAD` supplies `scratch/`, `tools/clickhouse`,
+and `density/` from the same root. Explicit comparator and density parameters
 take precedence. O2/J2 requires four CPUs available to the verifier process.
 
 Managed runs need the [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)
