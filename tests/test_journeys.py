@@ -2516,6 +2516,14 @@ class JourneysTest(unittest.TestCase):
             job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(Path(self.tmp.name) / "retired-worker")},
         )
 
+    def test_bog84_o1_j3_reaches_frozen_entrypoint_after_existing_overlay_override(self):
+        overlay = Path(self.tmp.name).resolve() / "retained"
+        overlay.mkdir()
+        self.check_bog84_workload_setup(
+            (("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], managed_tmpdir="TMPDIR",
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(overlay)},
+        )
+
     def test_bog84_o1_j3_rejects_overlay_tmpdir_after_stale_workdir(self):
         root = Path(self.tmp.name).resolve()
         tmpdir = root / "overlay"

@@ -260,12 +260,13 @@ def bog84_intake_workspace(work=None, *, staging=False):
     # A claim bind can still identify the qualified scratch when a retained
     # workdir points outside every currently configured workload root.
     roots.extend(bog84_mounted_workload(os.environ, "scratch"))
+    temp_roots = [Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
+                  if os.environ.get(name)]
     if override is None or controller_workdir or not os.path.lexists(override):
         # A retained override from another worker can disappear even when
         # the destination supplies qualified scratch through its temp paths.
         # Python only returns the first usable temp path, which can be on overlay.
-        roots.extend(Path(os.environ[name]) for name in ("TMPDIR", "GOTMPDIR", "TMP", "TEMP")
-                     if os.environ.get(name))
+        roots.extend(temp_roots)
         if work is not None:
             roots.append(Path(work))
         artifact_dir = os.environ.get("SLIPWAY_PARAM_ARTIFACT_DIR") or os.environ.get("KSLIP_PARAM_ARTIFACT_DIR")
@@ -278,7 +279,16 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # A native retry can see provisioned scratch directly.
         roots.append(worker_scratch)
     checked = []
-    for path in dict.fromkeys(roots):
+    # A retained workdir can still exist on the container's overlay. In
+    # that case also try operator-provided temp paths, but qualify them
+    # independently and leave unwritable explicit ext4 paths visible.
+    candidates = dict.fromkeys(roots, False)
+    for path in temp_roots:
+        candidates.setdefault(path, True)
+    override_on_overlay = False
+    for path, requires_overlay in candidates.items():
+        if requires_overlay and not override_on_overlay:
+            continue
         try:
             if not path.is_dir():
                 checked.append(f"{path} is missing or is not a directory")
@@ -291,6 +301,8 @@ def bog84_intake_workspace(work=None, *, staging=False):
                 if staging:
                     return tempfile.mkdtemp(prefix="bog-verify-", dir=candidate)
                 return tempfile.TemporaryDirectory(prefix="bog-journey-", dir=candidate)
+            if path == override and filesystem == "overlay":
+                override_on_overlay = True
             checked.append(f"{candidate} is {filesystem}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             checked.append(f"{path}: {exc}")
