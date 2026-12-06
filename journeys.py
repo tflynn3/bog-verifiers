@@ -243,22 +243,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
     controller_workdir = override is not None and (
         override == BOG84_WORKLOAD_MOUNT or BOG84_WORKLOAD_MOUNT in override.parents
     )
-    mounts = (override,) if override is not None else ()
-    # A retained Job may name the native worker workspace even after the
-    # scratch subdirectory has been exposed through the Pod's claim mount.
-    native_workdir = override is not None and (
-        override == BOG84_WORKER_SCRATCH.parent or BOG84_WORKER_SCRATCH.parent in override.parents
-    )
-    # A provisioned claim can remain available when a retained Job references
-    # scratch at its old path. A usable explicit workdir still takes precedence.
-    use_claim_fallback = (override is None or controller_workdir or native_workdir or
-                          bool(os.environ.get(BOG84_O4_WORKLOAD_ENV)) or
-                          any(override == mount or mount in override.parents for mount in workload_mounts) or
-                          (worker_root and not override.is_dir()))
-    if use_claim_fallback:
-        # A retained claim path can disappear when the claim is remounted.
-        # Try the known claim layouts before temporary storage.
-        mounts += workload_mounts
+    # A retained Job can carry a workdir from a different worker. Try the
+    # explicit path first, then the claim layouts exposed to the retry.
+    mounts = ((override,) if override is not None else ()) + workload_mounts
     roots = []
     for mount in mounts:
         if mount in workload_mounts and (mount / "scratch").is_dir():
@@ -285,8 +272,8 @@ def bog84_intake_workspace(work=None, *, staging=False):
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
         roots.extend((worker_scratch, BOG84_DEFAULT_TMP, BOG84_VAR_TMP))
-    elif native_workdir:
-        # A retained native path can disappear while provisioned scratch stays available.
+    else:
+        # A native retry can see provisioned scratch directly.
         roots.append(worker_scratch)
     checked = []
     for path in dict.fromkeys(roots):

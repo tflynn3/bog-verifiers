@@ -277,6 +277,19 @@ class JourneysTest(unittest.TestCase):
             "BOG84_O4_WORKLOAD": str(stale.parent),
         }, expected_overlay=stale.parent)
 
+    def test_bog84_local_intake_uses_mounted_claim_with_only_a_stale_workdir_alias(self):
+        base = Path(self.tmp.name).resolve()
+        stale = base / "previous-worker" / "scratch"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        # A retained Job may have only the old override. The claim mounted by
+        # the retry must still reach the frozen entrypoint, including CPU checks.
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),),
+            native=native, selected_ids=[journeys.BOG84_INTAKE], standard_mount=True,
+            job_env={"BOG84_O4_WORKLOAD": "", "KSLIP_PARAM_BOG84_WORKDIR": str(stale)},
+        )
+        self.assertFalse(stale.exists())
+
     def test_bog84_local_intake_stale_child_does_not_allow_overlay(self):
         work = Path(self.tmp.name).resolve()
         mount = work / "unmounted"
@@ -2385,8 +2398,11 @@ class JourneysTest(unittest.TestCase):
                 self.assertEqual(result["status"], "infra_error", result)
                 self.assertIn(expected, result["diagnostic"])
                 probed = [root] if host != "gcp-us-central1" and root else []
-                if filesystem == "overlay" and not configured and root != work:
-                    probed.append(work)
+                if filesystem == "overlay":
+                    if configured:
+                        probed.append(mount)
+                    elif root != work:
+                        probed.append(work)
                 self.assertEqual([Path(call.args[0][-1]) for call in probe.call_args_list], probed)
                 if filesystem == "overlay":
                     child.assert_not_called()
