@@ -2098,19 +2098,27 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_o4_missing_mount_is_an_infrastructure_error(self):
         directory = ROOT / "journeys"
         registry = journeys.load_registry(directory)
-        ids = ["bog/8.4/O4/J1", "bog/8.4/O4/J2"]
-        missing = str(Path(self.tmp.name) / "missing-workload")
-        with patch.dict(os.environ, {"BOG84_O4_WORKLOAD": missing, "KSLIP_RUN_UID": "benchmark-job"}, clear=True), \
-             patch.object(journeys, "BOG84_WORKLOAD_MOUNT", Path(missing)), \
-             patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
-             patch.object(journeys.subprocess, "run") as child:
-            results = journeys.run_journeys(ids, registry, self.binary, directory=directory, timeout=5)
-        child.assert_not_called()
-        self.assertEqual([result["status"] for result in results], ["infra_error", "infra_error"])
-        code, diagnostic = journeys.summarize(results)
-        self.assertEqual(code, 2)
-        self.assertIn("cannot create journey workspace", diagnostic)
-        self.assertIn(missing, diagnostic)
+        ids = sorted(journeys.BOG84_O4_JOURNEYS)
+        work = Path(self.tmp.name).resolve()
+        missing = work / "missing-workload"
+        # Stock controller Jobs carry a run UID and lack all workload aliases.
+        for run_uid in ("KSLIP_RUN_UID", "SLIPWAY_RUN_UID"):
+            with self.subTest(run_uid=run_uid), \
+                 patch.dict(os.environ, {run_uid: "benchmark-job"}, clear=True), \
+                 patch.object(journeys, "BOG84_WORKLOAD_MOUNT", missing), \
+                 patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
+                 patch.object(journeys.subprocess, "run") as child:
+                results = journeys.run_journeys(ids, registry, self.binary, directory=directory, timeout=5, work=work)
+                child.assert_not_called()
+                self.assertEqual([result["status"] for result in results], ["infra_error", "infra_error"])
+                self.assertEqual(journeys.summarize(results)[0], 2)
+                for result in results:
+                    self.assertIn("cannot create journey workspace", result["diagnostic"])
+                    self.assertIn(str(missing), result["diagnostic"])
+                    self.assertIn(f"{work} is overlay", result["diagnostic"])
+            self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids,
+                                            job_env={"KSLIP_RUN_UID": "", run_uid: "benchmark-job"},
+                                            managed_artifact_dir=True)
 
     def test_bog84_o4_managed_explicit_workspace_must_be_ext4(self):
         ids = sorted(journeys.BOG84_O4_JOURNEYS)

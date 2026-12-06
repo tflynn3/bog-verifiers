@@ -202,7 +202,8 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
     bog84_local_intake = bog84_local and journey_id in {BOG84_INTAKE, "bog/8.4/O4/J1"}
     bog84_o4_search = journey_id == "bog/8.4/O4/J2"
     managed_o4_search = bog84_o4_search and (
-        os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
+        os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
+        or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
     )
     require_ext4 = bog84_local_intake or managed_o4_search
     extra = {"host": host} if observed else {}
