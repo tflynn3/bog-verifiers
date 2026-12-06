@@ -323,7 +323,10 @@ If the qualified Linux worker is registered under another hostname, use
 local storage, and preparing and checking the Job. Keep the O4/J1 verifier
 parameter `BOG84_HOST` at its default of `bog-linux-01`. Set
 `BOG84_WORKLOAD_ROOT` consistently if the worker's ext4 volume is mounted at a
-different path.
+different path. When the provisioned tree is already visible inside the verifier
+at an alternate mount, set the workflow parameter `bog84_workload_root` to that
+path. The verifier discovers its `scratch` directory and `tools/clickhouse`
+there and qualifies scratch as writable ext4 before launching O4.
 
 For a managed run, set `BOG84_KSLIP_IMAGE` to the published
 [patched kslip controller](infrastructure/kslip-v0.3.1-bog-8.4-o4-job.patch)

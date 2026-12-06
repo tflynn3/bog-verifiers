@@ -57,7 +57,8 @@ BOG84_WORKER_CLICKHOUSE = BOG84_WORKER_SCRATCH.with_name("tools") / "clickhouse"
 
 
 def bog84_worker_path(env, default):
-    root = env.get("BOG84_WORKLOAD_ROOT")
+    root = (env.get("SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT")
+            or env.get("KSLIP_PARAM_BOG84_WORKLOAD_ROOT") or env.get("BOG84_WORKLOAD_ROOT"))
     return Path(root) / default.relative_to(BOG84_WORKER_SCRATCH.parent) if root else default
 
 
