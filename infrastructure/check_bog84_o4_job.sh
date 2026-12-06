@@ -3,16 +3,16 @@
 set -eu
 
 case "${1:-}" in
---retry-o1-run|--retry-o2-run|--retry-o4-run|--retry-o4-job)
+--retry-o1-job|--retry-o1-run|--retry-o2-run|--retry-o4-job|--retry-o4-run)
     objective=${1#--retry-}
     objective=${objective%-*}
-    if [ "$1" = --retry-o4-job ]; then
+    if [ "$1" = "--retry-$objective-job" ]; then
         if [ "$#" -ne 4 ]; then
             echo "usage: $0 $1 SOURCE_NAMESPACE JOB DESTINATION_NAMESPACE" >&2
             exit 2
         fi
         destination=$4
-        set -- --prepare-o4 "$2" "$3"
+        set -- "--prepare-$objective" "$2" "$3"
     elif [ "$#" -ne 5 ]; then
         echo "usage: $0 $1 SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
         exit 2
@@ -470,6 +470,7 @@ if [ -n "$prepare" ]; then
             --patch-file "$infra/$patch" -o json) || exit 2
     fi
     job_spec=$(printf '%s\n' "$patched" | jq -e --arg prepare "$prepare" --arg workflow_step "$workflow_step" \
+        --arg source_namespace "$source_namespace" \
         --arg retry_namespace "$retry_namespace" --arg retry_repository "$retry_repository" --arg worker "$worker" \
         --arg retry_image "$retry_image" "$journey_params"'
         def clean_labels:
@@ -519,7 +520,8 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o4" or (($prepare == "o1" or $prepare == "o2") and $workflow_step != "") then
+        if $prepare == "o4" or ($prepare == "o1" and $source_namespace != "") or
+            ($prepare == "o2" and $workflow_step != "") then
             # Worker preflight qualifies the scratch root on the claim. A retained
             # path under that mount may still be absent or unwritable.
             (.spec.template.spec.containers[] | select(.name == "verify")) |=

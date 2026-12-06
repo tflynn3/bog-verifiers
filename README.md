@@ -115,6 +115,12 @@ infrastructure/check_bog84_o4_job.sh --prepare-o1 kagent FAILED_JOB > retry.json
 infrastructure/check_bog84_o4_job.sh --preflight-o1 kagent retry.json
 ```
 
+To submit directly from an existing Job, run
+`infrastructure/check_bog84_o4_job.sh --retry-o1-job kagent FAILED_JOB benchmarks`.
+Set `BOG84_RETRY_WORKER_SSH` for the qualified destination worker. This path
+replaces a stale workspace override with the claim's mounted scratch root,
+then checks the destination Job, Pod, and worker before submission.
+
 If Kubernetes has already collected the failed Job, prepare the retry from the
 retained WorkflowRun's O1 step. This uses the recorded verifier image digest and
 the step's pinned repository inputs. The retained-run retry sets the workspace
@@ -158,9 +164,9 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o1 benchmarks retry.json
 ```
 
-The prepared retry sets `TMPDIR=/bog-workload` and selects that mount as its
-workspace when no override was supplied. The preflight checks the destination
-worker and local claim. It uses server-side dry-run for both the Job and its
+The prepared retry sets `TMPDIR=/bog-workload`. Retries prepared from live
+cluster resources select that mount as their workspace. Preflight checks the
+destination worker and local claim. It uses server-side dry-run for both the Job and its
 verifier Pod to check that admission preserves the scratch mount, temporary
 directory, and four-CPU configuration. On the worker, run
 `sudo infrastructure/provision_bog84_o4.sh --check-scratch` to verify that

@@ -352,7 +352,10 @@ class JourneysTest(unittest.TestCase):
         kubectl.write_text(dedent("""\
             #!/bin/sh
             case "$*" in
-                "--request-timeout=5s -n kagent get job -o json -- local-intake") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- local-intake")
+                    [ "${KUBECONFIG:-}" != "${BOG84_RETRY_KUBECONFIG:-destination-config}" ] || exit 98
+                    cat "$FAILED_JOB"
+                    ;;
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- expired")
                     [ "${KUBECONFIG:-}" != "${BOG84_RETRY_KUBECONFIG:-destination-config}" ] || exit 98
@@ -587,6 +590,26 @@ class JourneysTest(unittest.TestCase):
         self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
         self.assertFalse(submitted_file.exists())
         submitted = subprocess.run(submit, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
+        [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(submitted_verify["image"], mirror)
+        submitted_env = {item["name"]: item["value"] for item in submitted_verify["env"]}
+        self.assertEqual(submitted_env, target_inputs)
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE],
+                                       job_env=submitted_env)
+
+        # Retry the live Job even if its old workspace cannot exist at the destination.
+        container["env"].append({"name": "KSLIP_PARAM_BOG84_WORKDIR", "value": "/tmp/stale-overlay"})
+        manifest.write_text(json.dumps(failed_job))
+        submitted_file.unlink()
+        submit_job = [str(check), "--retry-o1-job", "kagent", "local-intake", "benchmarks"]
+        overlay = subprocess.run(submit_job, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(overlay.returncode, 2, overlay.stdout + overlay.stderr)
+        self.assertIn("worker scratch is on overlay and requires ext4", overlay.stderr)
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(submit_job, env=submit_env, check=True,
+                                   capture_output=True, text=True, timeout=5)
         self.assertEqual(submitted.stdout, "job.batch/bog84-o1-retry-test\n")
         [submitted_verify] = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]["containers"]
         self.assertEqual(submitted_verify["image"], mirror)
