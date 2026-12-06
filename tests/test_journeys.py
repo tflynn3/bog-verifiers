@@ -1914,8 +1914,25 @@ class JourneysTest(unittest.TestCase):
                 "--request-timeout=5s -n kagent get job -o json -- missing") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- expired-o2") cat "$WORKFLOW_RUN" ;;
                 *" get nodes "*) printf '%s' '{"items":[{"metadata":{"name":"qualified-node"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4"}}}]}' ;;
-                *" get pvc "*) printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}' ;;
+                *" get pvc bog-84-workload --ignore-not-found "*)
+                    case "${CLAIM_STATE:-bound}" in
+                        missing) ;;
+                        pending) cat "$PENDING_CLAIM" ;;
+                        *) printf '%s' '{"status":{"phase":"Bound"}}' ;;
+                    esac
+                    ;;
+                *" get pvc "*)
+                    if [ "${CLAIM_STATE:-bound}" != bound ]; then test -s "$APPLIED_STORAGE" || exit 94; fi
+                    printf '%s' '{"status":{"phase":"Bound"},"spec":{"volumeName":"workload"}}'
+                    ;;
+                *" get pv bog-84-workload --ignore-not-found "*) ;;
                 *" get pv "*) printf '%s' "$WORKLOAD_PV" ;;
+                *" apply --dry-run=server -f -") cat > "$STORAGE_PLAN" ;;
+                *" apply -f -")
+                    cat > "$APPLIED_STORAGE"
+                    cmp "$STORAGE_PLAN" "$APPLIED_STORAGE"
+                    ;;
+                *" wait "*) test -s "$APPLIED_STORAGE" ;;
                 *" -n benchmarks create --dry-run=server -f - -o json")
                     cat > "$POD_REQUEST"
                     cat "$ADMITTED_POD"
@@ -2139,8 +2156,17 @@ class JourneysTest(unittest.TestCase):
         ssh.write_text(dedent("""\
             #!/bin/sh
             for arg do last=$arg; done
-            case "$last" in *"'--check-o2'") ;; *) exit 91 ;; esac
             cat > "$WORKER_INPUT"
+            case "$last" in
+                *"'--check-scratch'")
+                    [ "${SCRATCH_MISSING:-no}" = no ] || [ -f "$REPAIRED_SCRATCH" ]
+                    exit
+                    ;;
+                *"'--scratch-only'") touch "$REPAIRED_SCRATCH"; exit ;;
+                *"'--check-o2'") ;;
+                *) exit 91 ;;
+            esac
+            [ "${SCRATCH_MISSING:-no}" = no ] || [ -f "$REPAIRED_SCRATCH" ] || exit 2
             if [ "$DENSITY_READY" != yes ]; then
                 echo "O2/J3 density bundle missing on worker" >&2
                 exit 2
@@ -2149,7 +2175,8 @@ class JourneysTest(unittest.TestCase):
         ssh.chmod(0o755)
         submit_env = dict(destination_env, SUBMITTED_JOB=str(submitted_file), WORKER_INPUT=str(worker_input),
                           BOG84_RETRY_KUBECONFIG="destination-config", KUBECONFIG="source-config",
-                          BOG84_RETRY_WORKER_SSH="ops@bench-worker", DENSITY_READY="yes")
+                          BOG84_RETRY_WORKER_SSH="ops@bench-worker", DENSITY_READY="yes",
+                          REPAIRED_SCRATCH=str(source.parent / "repaired-scratch"))
         unchecked = subprocess.run(submit, env=dict(submit_env, BOG84_RETRY_WORKER_SSH=""),
                                    capture_output=True, text=True, timeout=5)
         self.assertEqual((unchecked.returncode, unchecked.stdout), (2, ""))
@@ -2171,6 +2198,31 @@ class JourneysTest(unittest.TestCase):
         self.assertEqual(submitted.stdout, "job.batch/recovered-o2\n")
         submitted_job = json.loads(submitted_file.read_text())
         self.assertEqual(submitted_job, json.loads(portable.stdout))
+
+        # Exercise the retry on a fresh destination and with an interrupted static binding.
+        plan = source.parent / "storage-plan.json"
+        applied = source.parent / "applied-storage.json"
+        pending = source.parent / "pending-claim.json"
+        pending.write_text(json.dumps(dict(claim, status={"phase": "Pending"})))
+        for state, kinds in (("missing", ["PersistentVolume", "PersistentVolumeClaim"]),
+                             ("pending", ["PersistentVolume"]), ("bound", [])):
+            with self.subTest(destination_claim=state):
+                submitted_file.unlink(missing_ok=True)
+                applied.unlink(missing_ok=True)
+                repaired = Path(submit_env["REPAIRED_SCRATCH"])
+                repaired.unlink(missing_ok=True)
+                recovery_env = dict(submit_env, CLAIM_STATE=state, STORAGE_PLAN=str(plan),
+                                    APPLIED_STORAGE=str(applied), PENDING_CLAIM=str(pending),
+                                    SCRATCH_MISSING="yes")
+                recovered = subprocess.run(submit, env=recovery_env, check=True,
+                                           capture_output=True, text=True, timeout=5)
+                self.assertEqual(recovered.stdout, "job.batch/recovered-o2\n")
+                self.assertTrue(repaired.exists())
+                if kinds:
+                    self.assertEqual([item["kind"] for item in json.loads(applied.read_text())["items"]], kinds)
+                else:
+                    self.assertFalse(applied.exists())
+                self.assertEqual(json.loads(submitted_file.read_text()), submitted_job)
 
         retry_job = [checker, "--retry-o2-job", "kagent", "archive-o2", "benchmarks"]
         submitted_file.unlink()
@@ -2262,14 +2314,15 @@ class JourneysTest(unittest.TestCase):
         # stopping at each workload's setup boundary.
         # Managed Jobs supply kslip inputs. Exercise launches without relying
         # on the extra aliases written by the standalone retry tool.
-        effective_env = {name: value for name, value in portable_inputs.items()
-                         if not name.startswith("SLIPWAY_")}
+        [submitted_verify] = submitted_job["spec"]["template"]["spec"]["containers"]
+        effective_env = {item["name"]: item["value"] for item in submitted_verify["env"]
+                         if not item["name"].startswith("SLIPWAY_")}
         old_limit = int(container["resources"]["limits"]["cpu"])
-        cpu_limit = int(portable_verify["resources"]["limits"]["cpu"])
+        cpu_limit = int(submitted_verify["resources"]["limits"]["cpu"])
         self.check_bog84_workload_setup(((str(old_limit * 100000), cpu_limit),
                                          (str(cpu_limit * 100000), cpu_limit)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=effective_env)
-        density_mount, = (mount for mount in portable_verify["volumeMounts"]
+        density_mount, = (mount for mount in submitted_verify["volumeMounts"]
                           if mount["mountPath"] == "/fixtures/density")
         self.check_bog84_density_launch(job_env=effective_env, bundle_subpath=density_mount["subPath"],
                                         provision=True)

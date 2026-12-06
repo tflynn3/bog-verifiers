@@ -42,17 +42,15 @@ case "${1:-}" in
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
     repair_scratch=false
-    if [ "$objective" = o1 ] || [ "$objective" = o4 ]; then
-        claim=$(get_workload_claim "$destination") || exit 2
-        phase=
-        if [ -n "$claim" ]; then
-            phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || exit 2
-        fi
-        if [ -z "$claim" ] || [ "$phase" = Pending ]; then
-            "$0" "--provision-$objective" "$destination" >&2 || exit 2
-        else
-            repair_scratch=true
-        fi
+    claim=$(get_workload_claim "$destination") || exit 2
+    phase=
+    if [ -n "$claim" ]; then
+        phase=$(printf '%s\n' "$claim" | jq -er '.status.phase | select(type == "string")') || exit 2
+    fi
+    if [ -z "$claim" ] || [ "$phase" = Pending ]; then
+        "$0" "--provision-$objective" "$destination" >&2 || exit 2
+    else
+        repair_scratch=true
     fi
     BOG84_RETRY_REPAIR_SCRATCH=$repair_scratch "$0" "--preflight-$objective" "$destination" "$manifest_file" >&2 || exit 2
     kubectl --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
@@ -111,7 +109,7 @@ if [ "$#" -eq 3 ] && ! "$runtime" && ! "$standalone"; then
 fi
 if [ "$#" -ne 2 ] ||
    { [ "${1#--}" != "$1" ] && { "$runtime" || { "$standalone" && [ "$1" != --preflight ]; }; }; }; then
-    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--provision-o1|--provision-o4|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
+    echo "usage: $0 [--standalone] [--runtime] NAMESPACE JOB | $0 {--runtime-o1|--runtime-o2|--runtime-o4} NAMESPACE JOB | $0 [--standalone] --preflight NAMESPACE | $0 {--preflight-o1|--preflight-o2|--preflight-o4} NAMESPACE JOB_FILE | $0 {--preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed|--rollout|--rollout-o1|--rollout-o2|--rollout-o4|--provision-o1|--provision-o2|--provision-o4|--storage-o1|--storage-o2|--storage-o4} NAMESPACE | $0 {--manifest|--prepare-o1|--prepare-o2|--prepare-o4} JOB_FILE | $0 {--prepare-o1|--prepare-o2|--prepare-o4} NAMESPACE JOB | $0 {--prepare-o1-run|--prepare-o2-run|--prepare-o4-run} NAMESPACE WORKFLOWRUN STEP" >&2
     exit 2
 fi
 
@@ -127,7 +125,7 @@ case "$1" in
         job=
         ;;
     --storage-o1|--storage-o2|--storage-o4) storage=${1#--storage-}; standalone=true; namespace=$2; job= ;;
-    --provision-o1|--provision-o4) provision=true; storage=${1#--provision-}; standalone=true; namespace=$2; job= ;;
+    --provision-o1|--provision-o2|--provision-o4) provision=true; storage=${1#--provision-}; standalone=true; namespace=$2; job= ;;
     --preflight) namespace=$2; job= ;;
     --preflight-o1-managed|--preflight-o2-managed|--preflight-o4-managed)
         managed=${1#--preflight-}; managed=${managed%-managed}; namespace=$2; job=
@@ -873,10 +871,9 @@ if [ -n "$retry_preflight" ]; then
                 else "--check-scratch" end
             end
         ') || exit 2
-        if { [ "$retry_preflight" = o1 ] || [ "$retry_preflight" = o4 ]; } &&
-           [ "${BOG84_RETRY_REPAIR_SCRATCH:-}" = true ]; then
+        if [ "${BOG84_RETRY_REPAIR_SCRATCH:-}" = true ]; then
             # Repair scratch only after checking the bound claim and admitted mounts.
-            # ClickHouse qualification still runs separately for O4/J2.
+            # Qualification of the selected fixtures still runs separately.
             if ! check_worker_inputs --check-scratch && ! {
                 check_worker_inputs --scratch-only && check_worker_inputs --check-scratch
             }; then
