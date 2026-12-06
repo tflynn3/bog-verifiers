@@ -3,13 +3,24 @@
 set -eu
 
 case "${1:-}" in
---retry-o1-run|--retry-o2-run|--retry-o4-run)
+--retry-o1-run|--retry-o2-run|--retry-o4-run|--retry-o4-job)
     objective=${1#--retry-}
-    objective=${objective%-run}
-    if [ "$#" -ne 5 ]; then
+    objective=${objective%-*}
+    if [ "$1" = --retry-o4-job ]; then
+        if [ "$#" -ne 4 ]; then
+            echo "usage: $0 $1 SOURCE_NAMESPACE JOB DESTINATION_NAMESPACE" >&2
+            exit 2
+        fi
+        destination=$4
+        set -- --prepare-o4 "$2" "$3"
+    elif [ "$#" -ne 5 ]; then
         echo "usage: $0 $1 SOURCE_NAMESPACE WORKFLOWRUN STEP DESTINATION_NAMESPACE" >&2
         exit 2
+    else
+        destination=$5
+        set -- "--prepare-$objective-run" "$2" "$3" "$4"
     fi
+    [ -n "$destination" ] || exit 2
     if [ "$objective" = o1 ] && [ -z "${BOG84_RETRY_WORKER_SSH:-}" ]; then
         echo 'Set BOG84_RETRY_WORKER_SSH to verify O1/J3 ext4 scratch as UID 65532 before submission' >&2
         exit 2
@@ -21,13 +32,13 @@ case "${1:-}" in
     manifest_file=$(mktemp) || exit 2
     trap 'rm -f -- "$manifest_file"' EXIT
     trap 'exit 2' HUP INT TERM
-    # Read the failed run using the source context before switching clusters.
-    BOG84_RETRY_NAMESPACE=$5 "$0" "--prepare-$objective-run" "$2" "$3" "$4" > "$manifest_file" || exit 2
+    # Read the source Job or WorkflowRun before switching clusters.
+    BOG84_RETRY_NAMESPACE=$destination "$0" "$@" > "$manifest_file" || exit 2
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
-    "$0" "--preflight-$objective" "$5" "$manifest_file" >&2 || exit 2
-    kubectl --request-timeout=10s -n "$5" create -f "$manifest_file" -o name || exit 2
+    "$0" "--preflight-$objective" "$destination" "$manifest_file" >&2 || exit 2
+    kubectl --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
     exit 0
     ;;
 esac

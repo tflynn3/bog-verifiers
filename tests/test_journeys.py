@@ -711,7 +711,10 @@ class JourneysTest(unittest.TestCase):
         kubectl.write_text(dedent("""\
             #!/bin/sh
             case "$*" in
-                "--request-timeout=5s -n kagent get job -o json -- o4-old") cat "$FAILED_JOB" ;;
+                "--request-timeout=5s -n kagent get job -o json -- o4-old")
+                    [ "${KUBECONFIG:-}" != destination-config ] || exit 97
+                    cat "$FAILED_JOB"
+                    ;;
                 "--request-timeout=5s -n kagent get job -o json -- unavailable") exit 1 ;;
                 "--request-timeout=5s -n kagent get workflowrun -o json -- o4-expired")
                     [ "${KUBECONFIG:-}" != destination-config ] || exit 97
@@ -786,6 +789,7 @@ class JourneysTest(unittest.TestCase):
                             BOG84_WORKLOAD_NODE="benchmark-worker", BOG84_WORKLOAD_ROOT="/data/bog-84")
         portable = subprocess.run([*live_command, "o4-old"], env=portable_env, check=True,
                                   capture_output=True, text=True, timeout=5)
+        original_job = source.read_text()
         retry = json.loads(portable.stdout)
         self.assertEqual(retry["metadata"]["namespace"], "benchmarks")
         [container] = retry["spec"]["template"]["spec"]["containers"]
@@ -1081,6 +1085,30 @@ class JourneysTest(unittest.TestCase):
                 self.assertIn(f"O4 retry {layer} admission must preserve", submission.stderr)
                 self.assertFalse(submitted_file.exists())
                 file.write_text(original)
+
+        # Use the retained stock-controller Job directly. Keep its source lease
+        # and init container while moving the verifier to the qualified worker.
+        source.write_text(original_job)
+        retry_file.write_text(portable.stdout)
+        admitted = json.loads(portable.stdout)
+        admitted["metadata"].update(name="recovered-o4", uid="recovered-o4-uid")
+        admitted_job.write_text(json.dumps(admitted))
+        admitted_pod.write_text(json.dumps({"kind": "Pod", "spec": admitted["spec"]["template"]["spec"]}))
+        retry_job = [checker, "--retry-o4-job", "kagent", "o4-old", "benchmarks"]
+        blocked = subprocess.run(retry_job, env=dict(submit_env, WORKER_FILESYSTEM="overlay"),
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertIn("scratch is on overlay and requires ext4", blocked.stderr)
+        self.assertFalse(submitted_file.exists())
+        submitted = subprocess.run(retry_job, env=submit_env, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
+        self.assertIn("worker scratch and comparator verified", submitted.stderr)
+        self.assertEqual(submitted_file.read_text(), portable.stdout)
+        pod = json.loads(submitted_file.read_text())["spec"]["template"]["spec"]
+        self.assertEqual(pod["initContainers"][0]["name"], "source-fetch")
+        env = {entry["name"]: entry["value"] for entry in pod["containers"][0]["env"]}
+        self.assertEqual(env["SLIPWAY_CANDIDATE_COMMIT"], inputs["KSLIP_CANDIDATE_COMMIT"])
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
 
         verification["attempts"].append({"outcome": "Passed"})
         workflow_file.write_text(json.dumps(workflow))

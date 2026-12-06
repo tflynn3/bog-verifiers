@@ -353,9 +353,16 @@ KUBECONFIG=/path/to/benchmark.kubeconfig \
   infrastructure/check_bog84_o4_job.sh --preflight-o4 benchmarks retry.json
 ```
 
-To submit a retained WorkflowRun retry, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks` with the same repository and image overrides. Set `BOG84_RETRY_KUBECONFIG` for the destination cluster. The command reads the failed run from the current context, checks the destination worker and claim, dry-runs both Job and Pod admission, and submits the prepared Job only after those checks pass. It prints the new Job name for evidence collection.
+To submit a retry from a failed Job that still exists, use
+`--retry-o4-job kagent FAILED_JOB benchmarks`. This keeps the original
+Job's source lease and init containers, when present. After the Job is
+collected, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks`.
+Both commands accept the repository and image overrides above. Set
+`BOG84_RETRY_KUBECONFIG` for the destination cluster. The command reads from
+the current context, checks the destination worker and claim, dry-runs Job
+and Pod admission, then submits and prints the new Job name.
 
-The retained WorkflowRun submission requires `BOG84_RETRY_WORKER_SSH` to reach
+Both retry commands require `BOG84_RETRY_WORKER_SSH` to reach
 the workload node with `sudo -n`. The worker probe checks the local volume's
 `scratch` directory for ext4 and tests private directory creation as UID 65532.
 It also checks the pinned ClickHouse executable when O4/J2 uses the workload
