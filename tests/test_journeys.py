@@ -817,8 +817,9 @@ class JourneysTest(unittest.TestCase):
         repaired = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
         [verifier] = json.loads(repaired.stdout)["spec"]["template"]["spec"]["containers"]
         env = {item["name"]: item["value"] for item in verifier["env"]}
-        self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload/private")
-        self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload/private")
+        self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+        self.assertEqual(env["SLIPWAY_PARAM_BOG84_WORKDIR"], "/bog-workload")
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=ids, job_env=env)
 
         params = dict(inputs, KSLIP_PARAM_BOG84_HOST="benchmark-worker")
         verify_container["env"] = [{"name": name, "value": value} for name, value in params.items()]
@@ -852,7 +853,8 @@ class JourneysTest(unittest.TestCase):
         # Recover directly from the retained step and launch the frozen scripts
         # using the resources and environment carried in the rebuilt manifest.
         params = {"mode": "journeys", "journeys": ",".join(ids), "branch": "main",
-                  "repository": inputs["KSLIP_PARAM_REPOSITORY"], "commit": inputs["KSLIP_PARAM_COMMIT"]}
+                  "repository": inputs["KSLIP_PARAM_REPOSITORY"], "commit": inputs["KSLIP_PARAM_COMMIT"],
+                  "bog84_workdir": "/bog-workload/private"}
         verification = {"image": verify_container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
         workflow = {
             "kind": "WorkflowRun", "metadata": {"name": "o4-expired", "namespace": "kagent"},

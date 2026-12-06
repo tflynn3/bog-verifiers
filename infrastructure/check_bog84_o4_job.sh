@@ -459,19 +459,18 @@ if [ -n "$prepare" ]; then
                  [{name: "KSLIP_PARAM_REPOSITORY", value: $retry_repository},
                   {name: "SLIPWAY_PARAM_REPOSITORY", value: $retry_repository}])
         else . end |
-        if $prepare == "o1" or $prepare == "o2" or $prepare == "o4" then
-            .spec.template.spec as $pod |
+        if $prepare == "o4" then
+            # Worker preflight qualifies the scratch root on the claim. A retained
+            # path under that mount may still be absent or unwritable.
+            (.spec.template.spec.containers[] | select(.name == "verify")) |=
+                set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
+        elif $prepare == "o1" or $prepare == "o2" then
             (.spec.template.spec.containers[] | select(.name == "verify")) |=
                 (params as $env |
                  param($env; "BOG84_WORKDIR") as $scratch |
-                 if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and
-                    ($scratch == "" or ($prepare == "o4" and (writable_mount($pod; .; $scratch) | not))) then
-                     # A failed Job can point explicitly at overlay or a host
-                     # path that has no mount in the retry. Use the scratch PVC.
+                 if workload_workspace(journeys($env); param($env; "BOG84_HOST")) and $scratch == "" then
                      set_param_aliases("BOG84_WORKDIR"; "/bog-workload")
-                 elif $prepare == "o1" or $prepare == "o2" then
-                     set_param_aliases("BOG84_WORKDIR"; param($env; "BOG84_WORKDIR"))
-                 else . end)
+                 else set_param_aliases("BOG84_WORKDIR"; $scratch) end)
         else . end |
         if $prepare == "o4" then
             (.spec.template.spec.containers[] | select(.name == "verify") | .env) |=
@@ -580,7 +579,7 @@ qualified_job() {
          else true end) and
         param($env; "ARTIFACT_DIR") == "/bog-workload" and
         $env.TMPDIR == "/bog-workload" and
-        (if $prepare == "o4" then matching_verifier_aliases($env) else true end)
+        (if $prepare == "o4" then $workdir == "/bog-workload" and matching_verifier_aliases($env) else true end)
      else true end) and
     (if workload_workspace($ids; $host) and $workdir != "" then writable_mount($pod; $verify; $workdir) else true end) and
     (if o2_retry($ids) then matching_aliases($env; "BOG84_WORKDIR") else true end) and
@@ -620,7 +619,7 @@ if ! qualified_job "$job_spec"; then
     if printf '%s\n' "$job_spec" | jq -e "$journey_params"'
         .spec.template.spec.containers[] | select(.name == "verify") | params | o4_selected(journeys(.))
     ' >/dev/null; then
-        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir and TMPDIR set to /bog-workload. Standalone retries require matching verifier aliases." >&2
+        echo "O4 also requires a digest-pinned verifier image, a full Bog commit SHA, and artifact_dir and TMPDIR set to /bog-workload. Standalone retries require BOG84_WORKDIR=/bog-workload and matching verifier aliases." >&2
         printf '%s\n' "$job_spec" | jq -r "$journey_params"'
             .spec.template.spec.containers[] | select(.name == "verify") | params as $env |
             param($env; "BOG84_HOST") as $host |

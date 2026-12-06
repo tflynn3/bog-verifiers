@@ -111,7 +111,7 @@
 +			container.Env = append(container.Env, param)
 +		}
 +	}
-+	if params["BOG84_WORKDIR"] == "" {
++	if o4 || params["BOG84_WORKDIR"] == "" {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
 +	if o4 && params["ARTIFACT_DIR"] == "" {
@@ -193,7 +193,7 @@
 +			wantArtifacts := ""
 +			switch tc.name {
 +			case "live intake", "raw search", "both":
-+				wantArtifacts = "/bog-workload"
++				params["bog84_workdir"], wantArtifacts = "/bog-workload/stale", "/bog-workload"
 +			case "operator tool":
 +				params["artifact_dir"] = "/custom/artifacts"
 +				wantArtifacts = "/custom/artifacts"
