@@ -188,15 +188,17 @@ def bog84_intake_workspace(work=None, *, staging=False, local_intake=False):
         # may see only its scratch subdirectory mounted at the configured root.
         workload_mounts = (*workload_mounts, Path(worker_root))
     mounts = [Path(configured)] if configured else workload_mounts
-    controller_default = configured and Path(configured) == BOG84_WORKLOAD_MOUNT
-    # Managed O1 Jobs can carry a stale child path after the scratch claim is
-    # remounted. Only recover through the workload mount and its known aliases.
+    controller_default = configured and Path(configured) in {
+        BOG84_WORKLOAD_MOUNT, BOG84_WORKLOAD_MOUNT / "scratch",
+    }
+    # For other O1 overrides beneath the claim, only try its known aliases.
     if local_intake and configured and BOG84_WORKLOAD_MOUNT in Path(configured).parents:
         mounts = (Path(configured), *workload_mounts)
     if controller_default:
-        # The default path can be absent or an overlay directory in the image
-        # when the provisioned volume is mounted under a different alias.
-        mounts = (BOG84_WORKLOAD_MOUNT, *workload_mounts)
+        # A full-claim layout uses /bog-workload/scratch. A scratch-only mount
+        # puts that directory at /bog-workload. Qualify either layout and any
+        # provisioned aliases when the retained default no longer works.
+        mounts = (Path(configured), *workload_mounts)
     roots = []
     for mount in mounts:
         if mount in workload_mounts and (mount / "scratch").is_dir():

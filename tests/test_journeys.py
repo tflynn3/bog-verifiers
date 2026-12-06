@@ -1261,7 +1261,8 @@ class JourneysTest(unittest.TestCase):
         # using the resources and environment carried in the rebuilt manifest.
         params = {"mode": "journeys", "journeys": ",".join(ids), "branch": "main",
                   "repository": inputs["KSLIP_PARAM_REPOSITORY"], "commit": inputs["KSLIP_PARAM_COMMIT"],
-                  "bog84_workdir": "/bog-workload/private"}
+                  "bog84_workdir": "/bog-workload/scratch",
+                  "bog84_clickhouse": "/bog-workload/tools/clickhouse"}
         verification = {"image": verify_container["image"], "attempts": [{"outcome": "InfrastructureError"}]}
         workflow = {
             "kind": "WorkflowRun", "metadata": {"name": "o4-expired", "namespace": "kagent"},
@@ -2456,6 +2457,18 @@ class JourneysTest(unittest.TestCase):
             job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "TMP": "", "TEMP": ""},
             standard_mount=True,
         )
+
+    def test_bog84_o4_reaches_both_workloads_after_scratch_subpath_remount(self):
+        mount = Path(self.tmp.name).resolve() / "workload"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS),
+            job_env={"BOG84_O4_WORKLOAD": "", "TMPDIR": "", "GOTMPDIR": "", "TMP": "", "TEMP": "",
+                     "KSLIP_PARAM_BOG84_WORKDIR": str(mount / "scratch")},
+            standard_mount=True,
+        )
+        self.assertFalse((mount / "scratch").exists())
 
     def test_bog84_o4_reaches_workload_setup_with_provisioned_worker_root(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"

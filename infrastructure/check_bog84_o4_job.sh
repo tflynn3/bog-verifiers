@@ -562,9 +562,8 @@ if [ -n "$prepare" ]; then
                 (params as $env | journeys($env) as $ids |
                  param($env; "BOG84_CLICKHOUSE") as $tool |
                  param($env; "BOG84_DENSITY") as $density |
-                 if ((($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
-                    ($tool == "" or $tool == "/bog-tools/clickhouse")) or
-                    ($prepare == "o2" and ($ids | index("bog/8.4/O2/J2")) and
+                 if (($ids | index("bog/8.4/O2/J2")) or ($ids | index("bog/8.4/O4/J2"))) and
+                    ($tool == "" or $tool == "/bog-tools/clickhouse" or
                      $tool == "/bog-workload/tools/clickhouse") then
                      mount("/bog-tools"; "tools") |
                      set_param($env; "BOG84_CLICKHOUSE"; "/bog-tools/clickhouse")

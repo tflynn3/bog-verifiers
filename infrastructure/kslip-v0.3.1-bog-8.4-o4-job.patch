@@ -126,7 +126,7 @@
 +		})
 +		setParam("BOG84_DENSITY", "/fixtures/density")
 +	}
-+	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse" || (o2Search && path == "/bog-workload/tools/clickhouse")) {
++	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse") {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -168,7 +168,7 @@
 +		{"cloud O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "gcp-us-central1", 1000, 0},
 +		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", "", 4000, 1},
 +		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", "", "", 4000, 2},
-+		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "", "", "", 4000, 2},
++		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "/bog-workload/tools/clickhouse", "", "", 4000, 2},
 +		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "/bog-tools/clickhouse", "", "", 4000, 2},
 +		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", "", 4000, 2},
 +		{"uppercase O2 parameters", "bog-blackbox", "journeys", "bog/8.4/O2/J2,bog/8.4/O2/J3", "", "", "", 4000, 3},
