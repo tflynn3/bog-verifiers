@@ -25,7 +25,7 @@
 +	"strings"
 +	"time"
 
-@@ -423,7 +424,108 @@
+@@ -423,7 +424,114 @@
 -		},
 -	}
 -	s.VerifierPods.configure(&job.Spec.Template, evidence.CandidateCommit != "")
@@ -116,7 +116,7 @@
 +			path == "/srv/bog-84-workload" || strings.HasPrefix(path, "/srv/bog-84-workload/"))) {
 +		setParam("BOG84_WORKDIR", "/bog-workload")
 +	}
-+	if (localIntake || o4) && params["ARTIFACT_DIR"] == "" {
++	if o4 || (localIntake && params["ARTIFACT_DIR"] == "") {
 +		setParam("ARTIFACT_DIR", "/bog-workload")
 +	}
 +	if localIntake || o4 {
@@ -128,7 +128,13 @@
 +		})
 +		setParam("BOG84_DENSITY", "/fixtures/density")
 +	}
-+	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" || path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse" || (o2Search && path == "/srv/bog-84-workload/tools/clickhouse")) {
++	// An O4 Job mounts the scratch subdirectory and tools separately. Map
++	// retained paths to the tools mount just as standalone retry does.
++	workloadRoot := strings.TrimRight(params["BOG84_WORKLOAD_ROOT"], "/")
++	if path := params["BOG84_CLICKHOUSE"]; clickhouse && (path == "" ||
++		path == "/bog-tools/clickhouse" || path == "/bog-workload/tools/clickhouse" ||
++		path == "/srv/bog-84-workload/tools/clickhouse" ||
++		(o4 && strings.HasPrefix(workloadRoot, "/") && path == workloadRoot+"/tools/clickhouse")) {
 +		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 +			Name: "bog-84-workload", SubPath: "tools", MountPath: "/bog-tools", ReadOnly: true,
 +		})
@@ -141,7 +147,7 @@
  func jobCondition(job *batchv1.Job, condition batchv1.JobConditionType) bool {
 --- /dev/null
 +++ b/internal/workflow/bog84_job_test.go
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,210 @@
 +package workflow
 +
 +import (
@@ -171,8 +177,8 @@
 +		{"explicit local O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "bog-linux-01", 4000, 1},
 +		{"cloud O1/J3", "bog-blackbox", "journeys", "bog/8.4/O1/J3", "", "", "gcp-us-central1", 1000, 0},
 +		{"live intake", "bog-blackbox", "journeys", "bog/8.4/O4/J1", "", "", "", 4000, 1},
-+		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "", "", "", 4000, 2},
-+		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "/bog-workload/tools/clickhouse", "", "", 4000, 2},
++		{"raw search", "bog-blackbox", "journeys", "bog/8.4/O4/J2", "/srv/bog-84-workload/tools/clickhouse", "", "", 4000, 2},
++		{"both", "bog-blackbox", "journeys", "bog/8.4/O4/J1, bog/8.4/O4/J2", "/mnt/old-claim/tools/clickhouse", "", "", 4000, 2},
 +		{"concurrent raw search", "bog-blackbox", "journeys", "bog/8.4/O2/J2", "/bog-tools/clickhouse", "", "", 4000, 2},
 +		{"archive density", "bog-blackbox", "journeys", "bog/8.4/O2/J3", "", "/fixtures/density", "", 4000, 2},
 +		{"uppercase O2 parameters", "bog-blackbox", "journeys", "bog/8.4/O2/J2,bog/8.4/O2/J3", "", "", "", 4000, 3},
@@ -203,11 +209,15 @@
 +			switch tc.name {
 +			case "live intake", "raw search", "both":
 +				params["bog84_workdir"], wantArtifacts = "/bog-workload/stale", "/bog-workload"
++				params["artifact_dir"] = "/tmp/stale-artifacts"
 +			case "combined O2":
 +				params["bog84_workdir"] = "/srv/bog-84-workload/scratch"
 +			case "operator tool":
 +				params["artifact_dir"] = "/custom/artifacts"
-+				wantArtifacts = "/custom/artifacts"
++				wantArtifacts = "/bog-workload"
++			}
++			if tc.name == "both" {
++				params["bog84_workload_root"] = "/mnt/old-claim/"
 +			}
 +			switch tc.name {
 +			case "default local O1/J3", "qualified worker label":
@@ -282,7 +292,7 @@
 +					t.Fatalf("incorrect density mount: %+v", mount)
 +				}
 +			}
-+			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && (tc.tool == "" || tc.tool == "/bog-tools/clickhouse" || tc.tool == "/bog-workload/tools/clickhouse" || tc.tool == "/srv/bog-84-workload/tools/clickhouse") {
++			if (slices.Contains(ids, "bog/8.4/O2/J2") || slices.Contains(ids, "bog/8.4/O4/J2")) && (tc.tool == "" || tc.tool == "/bog-tools/clickhouse" || tc.tool == "/bog-workload/tools/clickhouse" || tc.tool == "/srv/bog-84-workload/tools/clickhouse" || tc.name == "both") {
 +				tool := container.VolumeMounts[len(container.VolumeMounts)-1]
 +				if tool.SubPath != "tools" || tool.MountPath != "/bog-tools" || !tool.ReadOnly {
 +					t.Fatalf("incorrect comparator mount: %+v", tool)

@@ -505,8 +505,10 @@ Run `infrastructure/check_bog84_o4_job.sh --runtime-o4 NAMESPACE JOB` for a
 standalone retry. It checks that the live Pod is bound to the node with the
 configured hostname label, then probes effective CPU quota, affinity,
 scratch filesystem, and tools inside the verifier container.
-The patched controller sets `TMPDIR` and `BOG84_WORKDIR` to `/bog-workload`
-and defaults `artifact_dir` to that mount for either O4 journey.
+For either O4 journey the patched controller sets `TMPDIR`, `BOG84_WORKDIR`,
+and `artifact_dir` to the qualified `/bog-workload` scratch mount. For O4/J2 it
+maps the claim's ClickHouse path to `/bog-tools/clickhouse`, including retained
+paths under a relocated `bog84_workload_root`.
 Collect pod events, termination state, logs, and verdict artifacts after the run.
 [O4 evidence procedure](infrastructure/bog-8.4-o4-review.md#managed-o4-evidence)
 
