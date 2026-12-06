@@ -176,7 +176,7 @@ class Bog:
             except (FileNotFoundError, PermissionError) as exc:
                 raise Rejected(f"unable to launch Bog: {exc}") from exc
 
-    def exchange(self, method, target, body=None, timeout=HTTP_TIMEOUT, *, connection=None):
+    def exchange(self, method, target, body=None, timeout=HTTP_TIMEOUT, *, connection=None, timings=None):
         request_connection = (contextlib.nullcontext(connection) if connection is not None
                               else contextlib.closing(
                                   http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)))
@@ -194,7 +194,11 @@ class Bog:
                     # A server can reject Content-Length before reading the body.
                     pass
             with conn.getresponse() as response:
+                if timings is not None:
+                    timings["headers_elapsed_ms"] = milliseconds(time.monotonic() - timings["started"])
                 data = response.read(16 * 1024 * 1024 + 1)
+                if timings is not None and response.isclosed() and len(data) <= 16 * 1024 * 1024:
+                    timings["body_elapsed_ms"] = milliseconds(time.monotonic() - timings["started"])
                 check(len(data) <= 16 * 1024 * 1024, f"{method} {target} exceeded response read cap")
                 if response.status == 200 and target.startswith("/query?"):
                     media_type = response.headers.get_content_type()
@@ -205,9 +209,9 @@ class Bog:
         status, data, _ = self.checked_exchange(method, target, body)
         return status, data
 
-    def checked_exchange(self, method, target, body=None, *, connection=None, timeout=HTTP_TIMEOUT):
+    def checked_exchange(self, method, target, body=None, *, connection=None, timeout=HTTP_TIMEOUT, timings=None):
         try:
-            return self.exchange(method, target, body, timeout=timeout, connection=connection)
+            return self.exchange(method, target, body, timeout=timeout, connection=connection, timings=timings)
         except (OSError, http.client.HTTPException) as exc:
             raise Rejected(f"{method} {target} failed: {exc}; {self.log_tail()}") from exc
 
@@ -320,12 +324,17 @@ class Bog:
         check(cursor is None, f"legacy query returned {NEXT_CURSOR}")
         return rows
 
-    def query_page(self, args):
-        body, cursor = self.query_ndjson(args)
+    def query_page(self, args, *, opening=None):
+        body, cursor = self.query_ndjson(args, opening=opening)
         return decode_rows(body), cursor
 
-    def query_ndjson(self, args, *, exact_framing=False):
-        return query_response(self.checked_exchange("GET", query_target(args)), exact_framing=exact_framing)
+    def query_ndjson(self, args, *, exact_framing=False, opening=None):
+        target = query_target(args)
+        if opening is None:
+            response = self.checked_exchange("GET", target)
+        else:
+            response = log_opening_exchange(self, target, opening)
+        return query_response(response, exact_framing=exact_framing)
 
     def disconnect_after_cursor(self, args, content_length):
         target = query_target(args)
@@ -420,17 +429,18 @@ def expect_query(bog, rows, start, end, *, contains="", limit=DEFAULT_QUERY_LIMI
                 expected[:DEFAULT_QUERY_LIMIT if limit is None else limit], label)
 
 
-def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_framing=False):
+def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_framing=False, opening=None):
     paging = {"page": "1"} if cursor is None else {"cursor": cursor}
     if limit is not None:
         paging["limit"] = limit
     page_label = f"{label}, row offset {position}, limit {limit}"
+    diagnostics = {"opening": opening} if opening is not None else {}
     try:
         if exact_framing:
-            body, next_cursor = bog.query_ndjson({**args, **paging}, exact_framing=True)
+            body, next_cursor = bog.query_ndjson({**args, **paging}, exact_framing=True, **diagnostics)
             actual = decode_rows(body)
         else:
-            actual, next_cursor = bog.query_page({**args, **paging})
+            actual, next_cursor = bog.query_page({**args, **paging}, **diagnostics)
     except Rejected as exc:
         raise Rejected(f"{page_label}: {exc}") from exc
     end = position + (DEFAULT_QUERY_LIMIT if limit is None else limit)
@@ -440,10 +450,11 @@ def expect_page(bog, args, expected, position, limit, cursor, label, *, exact_fr
     return next_cursor
 
 
-def expect_walk(bog, args, expected, limits, label, *, position=0, cursor=None, exact_framing=False):
+def expect_walk(bog, args, expected, limits, label, *, position=0, cursor=None, exact_framing=False, opening=None):
     for limit in itertools.cycle(limits):
         cursor = expect_page(bog, args, expected, position, limit, cursor, label,
-                             exact_framing=exact_framing)
+                             exact_framing=exact_framing, opening=opening)
+        opening = None
         if cursor is None:
             return
         position += DEFAULT_QUERY_LIMIT if limit is None else limit
@@ -2510,12 +2521,78 @@ class LogReplay:
         ]
 
 
-def verify_log_queries(bog, cases, phase, *, hold=()):
+def replay_cgroup_paths():
+    root = Path("/sys/fs/cgroup")
+    try:
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            if line.startswith("0::/"):
+                group = root / line[4:]
+                if not group.is_dir():
+                    # A private cgroup mount may expose the current group at its root.
+                    group = root
+                return (group, *(parent for parent in group.parents if parent == root or root in parent.parents))
+    except OSError:
+        pass
+    return ()
+
+
+def replay_runner_snapshot(groups):
+    try:
+        queue_ns = int(Path("/proc/thread-self/schedstat").read_text().split()[1])
+    except (OSError, ValueError, IndexError):
+        queue_ns = None
+    counters = {}
+    for group in groups:
+        for name in ("cpu.stat", "memory.events"):
+            path = group / name
+            try:
+                counters[str(path)] = {key: int(value) for key, value in
+                                       (line.split() for line in path.read_text().splitlines())}
+            except (OSError, ValueError):
+                continue
+    return counters, queue_ns
+
+
+def log_opening_exchange(bog, target, opening):
+    groups = replay_cgroup_paths()
+    before, queue_before = replay_runner_snapshot(groups)
+    timings = {"started": time.monotonic(), "headers_elapsed_ms": None, "body_elapsed_ms": None}
+    failure = None
+    try:
+        return bog.checked_exchange("GET", target, timings=timings)
+    except Rejected as exc:
+        failure = exc
+        raise
+    finally:
+        elapsed_ms = milliseconds(time.monotonic() - timings.pop("started"))
+        child_exit = bog.process.poll()
+        after, queue_after = replay_runner_snapshot(groups)
+        queue_ns = queue_after - queue_before if queue_before is not None and queue_after is not None else None
+        # Ordinary cgroup throttling or an unrelated OOM event does not explain a timeout.
+        # Require the verifier thread itself to have lost a full watchdog interval while runnable.
+        starved = (isinstance(getattr(failure, "__cause__", None), TimeoutError)
+                   and child_exit is None and queue_ns is not None and queue_ns >= HTTP_TIMEOUT * SECOND)
+        print("BOG_LOG_REPLAY_OPEN " + json.dumps({
+            **opening, **timings, "target": target, "elapsed_ms": elapsed_ms,
+            "child_exit_code": child_exit, "child_stdout_stderr_tail": log_tail(bog.log_path, 4096),
+            "cgroup_before": before, "cgroup_after": after, "verifier_run_queue_ns": queue_ns,
+            "error": str(failure) if failure is not None else None, "runner_starved": starved,
+        }, sort_keys=True), flush=True)
+        if starved:
+            raise InfrastructureError(f"log replay no verdict: verifier waited {queue_ns / SECOND:.3f}s "
+                                      f"for CPU during GET {target}") from failure
+
+
+def verify_log_queries(bog, cases, phase, *, hold=(), replay=None):
     pending = []
     for name, args, expected in cases:
         label = f"log replay {phase} {name}"
         limit = MAX_QUERY_LIMIT
-        actual, cursor = bog.query_page({**args, "limit": limit})
+        opening = None
+        if replay is not None and name == "all-rows":
+            opening = {"seed": replay.seed, "append_order": replay.order,
+                       "append_sha256": replay.append_sha256, "phase": phase}
+        actual, cursor = bog.query_page({**args, "limit": limit}, opening=opening)
         check(cursor is None, f"{label}: unpaged response included {NEXT_CURSOR}")
         expect_rows(actual, expected[:limit], f"{label} unpaged")
         if name in hold:
@@ -2527,7 +2604,7 @@ def verify_log_queries(bog, cases, phase, *, hold=()):
             # Small pages split timestamp ties and duplicates, while wide
             # results use larger pages to keep the PR check bounded.
             limits = (997, None, 1000) if len(expected) > MAX_QUERY_LIMIT else (1, 2, 23)
-            expect_walk(bog, args, expected, limits, label)
+            expect_walk(bog, args, expected, limits, label, opening=opening)
     return pending
 
 
@@ -2562,7 +2639,7 @@ def measure_log_replay(binary, directory, replay):
                 post_times.append(time.monotonic() - request_start)
             elapsed = time.monotonic() - started
         ingest_rss = peak_rss_kib(bog.process)
-        pending = verify_log_queries(bog, initial, "before backfill", hold=("dense", "rare"))
+        pending = verify_log_queries(bog, initial, "before backfill", hold=("dense", "rare"), replay=replay)
         bog.ingest_body(replay.backfill_batches[0], 3)
         resumed = []
         for args, expected, position, cursor, label in pending:
