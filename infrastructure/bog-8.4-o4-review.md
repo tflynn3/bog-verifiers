@@ -152,3 +152,15 @@ requests four CPUs, mounts `bog-84-workload` scratch and ClickHouse, and
 retains the verifier digest and Bog revision. Destination preflight returned
 exit 2 because the context has neither the qualified worker nor the bound
 claim. The standalone retry needs a qualified destination.
+
+Run `bog-journeys-check-o4-2eb47a5d-1467df-1031` reproduced the failure
+against Bog `2eb47a5d69f464e0caf2ad0f9829f05c17e261a6`. The retained Job
+requested 100m CPU with a one-CPU limit and had no workload volume or
+node selector. The source context still has only the Kind control-plane
+node and no `kagent/bog-84-workload` claim. The retained WorkflowRun can
+regenerate the pinned retry manifest for a qualified destination.
+
+When moving between workers, a retained custom workload root can coexist
+with a remounted standard claim on the destination. The launcher checks
+the mount table for both layouts and verifies ext4 and private directory
+creation before starting either journey.

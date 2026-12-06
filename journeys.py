@@ -197,9 +197,14 @@ def bog84_mounted_workload(env, relative):
     # dedicated ext4 filesystem is mounted on an ancestor of the claim.
     # Keep the claim name in each candidate so an unrelated /scratch bind
     # does not qualify as a workload mount.
-    claim_parts = worker_root.parts[1:]
     workload_input = Path(relative)
-    inputs = [Path("/", *claim_parts[start:], workload_input) for start in range(len(claim_parts))]
+    # A retry may keep the source worker's configured root while the
+    # destination exposes the standard local claim at a different mountpoint.
+    claim_roots = tuple(dict.fromkeys((worker_root, BOG84_WORKER_SCRATCH.parent)))
+    inputs = []
+    for claim in claim_roots:
+        parts = claim.parts[1:]
+        inputs.extend(Path("/", *parts[start:], workload_input) for start in range(len(parts)))
     try:
         mounts = LINUX_MOUNTINFO.read_text(errors="surrogateescape")
     except OSError:
@@ -229,7 +234,7 @@ def bog84_mounted_workload(env, relative):
             yield target
         elif named_subpath and root == Path("/", workload_input.parts[0]):
             yield target.joinpath(*workload_input.parts[1:])
-        elif target.name == worker_root.name:
+        elif any(target.name == claim.name for claim in claim_roots):
             if root == Path("/") and (target / relative).exists():
                 yield target / relative
             elif root == Path("/scratch") and relative == "scratch":

@@ -3231,6 +3231,22 @@ class JourneysTest(unittest.TestCase):
         )
         self.assertFalse(stale.exists())
 
+    def test_bog84_o4_recovers_default_claim_bind_after_custom_worker_move(self):
+        base = Path(self.tmp.name).resolve()
+        target = base / "destination-claim"
+        mountinfo = base / "mountinfo"
+        mountinfo.write_text(f"31 22 8:1 /bog-84-workload {target} rw - ext4 /dev/sda1 rw\n")
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), workload=target,
+                worker_layout=True, worker_root_env=None, default_mount=base / "missing-mount",
+                job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(base / "former-claim"),
+                         "KSLIP_PARAM_BOG84_WORKDIR": str(base / "missing-mount"),
+                         "KSLIP_PARAM_BOG84_CLICKHOUSE": "/bog-tools/clickhouse"},
+            )
+
     def test_bog84_o4_reaches_both_workloads_after_scratch_subpath_remount(self):
         mount = Path(self.tmp.name).resolve() / "workload"
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
