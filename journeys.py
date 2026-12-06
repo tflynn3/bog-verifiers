@@ -164,7 +164,12 @@ def bog84_intake_workspace(work=None, *, staging=False):
     """Create private scratch on qualified ext4 for the frozen local benchmarks."""
     configured = os.environ.get(BOG84_WORKDIR_PARAM) or os.environ.get("KSLIP_PARAM_BOG84_WORKDIR")
     if configured:
-        roots = [Path(configured)]
+        root = Path(configured)
+        roots = [root]
+        # The controller uses this path for both the scratch-only mount and
+        # a mount of the entire claim. In the latter, only scratch is writable.
+        if root == BOG84_WORKLOAD_MOUNT and (root / "scratch").is_dir():
+            roots.insert(0, root / "scratch")
     else:
         roots = []
         for mount in bog84_workload_roots():
@@ -214,14 +219,21 @@ def bog84_requires_ext4(journey_id, host):
         return True
     return journey_id == "bog/8.4/O4/J2" and bool(
         os.environ.get("KSLIP_RUN_UID") or os.environ.get("SLIPWAY_RUN_UID")
+        or os.environ.get("KSLIP_PARAM_MODE") == "journeys"
+        or os.environ.get("SLIPWAY_PARAM_MODE") == "journeys"
         or os.environ.get(BOG84_O4_WORKLOAD_ENV) or BOG84_WORKLOAD_MOUNT.is_dir()
     )
 
 
-def bog84_workspace_diagnostic(exc, *, require_ext4):
+def bog84_workspace_diagnostic(journey_id, exc, *, require_ext4):
     kind = "writable ext4" if require_ext4 else "writable"
-    return (f"mount the bog-84-workload claim at {BOG84_WORKLOAD_MOUNT} on bog-linux-01 "
-            f"or set {BOG84_WORKDIR_PARAM} to a {kind} directory; {exc}")
+    diagnostic = (f"harness error: cannot create journey workspace: mount the bog-84-workload "
+                  f"claim at {BOG84_WORKLOAD_MOUNT} on bog-linux-01 "
+                  f"or set {BOG84_WORKDIR_PARAM} to a {kind} directory")
+    if journey_id in BOG84_O4_JOURNEYS:
+        diagnostic += ("; check the managed Job's worker, claim and four-CPU limit "
+                       "with infrastructure/check_bog84_o4_job.sh")
+    return f"{diagnostic}; {exc}"
 
 
 def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
@@ -260,15 +272,15 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         else:
             workspace = tempfile.TemporaryDirectory(prefix="bog-journey-", dir=configured if observed else bog84_root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        diagnostic = str(exc)
+        diagnostic = f"harness error: cannot create journey workspace: {exc}"
         if local_ext4:
             diagnostic += (f"; managed Slipway Jobs need the bog-83-ext4 claim mounted at "
                            f"{BOG83_WORKLOAD_MOUNT} on bog-linux-01; "
                            f"set {BOG83_WORKDIR_PARAM} for an alternate writable ext4 mount")
         elif bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
-            diagnostic = bog84_workspace_diagnostic(exc, require_ext4=require_ext4)
+            diagnostic = bog84_workspace_diagnostic(journey_id, exc, require_ext4=require_ext4)
         return {"name": journey_id, "status": "infra_error", **extra,
-                "diagnostic": f"harness error: cannot create journey workspace: {diagnostic}"}
+                "diagnostic": diagnostic}
     with workspace as tmp:
         command = [sys.executable, "-B"]
         if observed:
@@ -296,7 +308,7 @@ def run_journey(journey_id, script, binary, corpus, timeout, *, work=None):
         if bog84_root or bog84_local_intake or bog84_o4_search:
             env = dict(os.environ, **{BOG84_WORKDIR_PARAM: tmp})
         if bog84_local_intake or bog84_o4_search or (bog84_o2 and bog84_root):
-            env["TMPDIR"] = tmp
+            env.update(TMPDIR=tmp, GOTMPDIR=tmp)
         if journey_id == BOG84_INTAKE:
             env = dict(os.environ if env is None else env, **{BOG84_HOST_PARAM: qualification_host})
         if journey_id in {BOG84_RAW_SEARCH, "bog/8.4/O4/J2"} and not os.environ.get("SLIPWAY_PARAM_BOG84_CLICKHOUSE"):
@@ -453,10 +465,8 @@ def main(source, work, sha, verify):
             with bog84_intake_workspace(work):
                 pass
         except (OSError, ValueError) as exc:
-            diagnostic = "harness error: cannot create journey workspace: " + bog84_workspace_diagnostic(
-                exc, require_ext4=True,
-            )
-            result["suites"] = [{"name": journey_id, "status": "infra_error", "diagnostic": diagnostic}
+            result["suites"] = [{"name": journey_id, "status": "infra_error",
+                                 "diagnostic": bog84_workspace_diagnostic(journey_id, exc, require_ext4=True)}
                                 for journey_id in ids]
             _, reason = summarize(result["suites"])
             return infra(reason)

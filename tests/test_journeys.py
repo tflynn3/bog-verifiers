@@ -71,12 +71,18 @@ class JourneysTest(unittest.TestCase):
     def test_bog84_managed_o4_without_ext4_reports_both_journeys_before_build(self):
         self.check_bog84_overlay_preflight(sorted(journeys.BOG84_O4_JOURNEYS))
 
+    def test_bog84_direct_o4_job_without_run_uid_still_requires_ext4(self):
+        self.check_bog84_overlay_preflight(
+            sorted(journeys.BOG84_O4_JOURNEYS), {"KSLIP_PARAM_MODE": "journeys"},
+        )
+
     def test_bog84_local_intake_without_ext4_reports_infrastructure_before_build(self):
         self.check_bog84_overlay_preflight([journeys.BOG84_INTAKE])
 
-    def check_bog84_overlay_preflight(self, ids):
+    def check_bog84_overlay_preflight(self, ids, job_env=None):
         work = Path(self.tmp.name).resolve()
-        env = {"KSLIP_RUN_UID": "stock-job", "SLIPWAY_PARAM_JOURNEYS": ",".join(ids)}
+        env = {**(job_env or {"KSLIP_RUN_UID": "stock-job"}),
+               "SLIPWAY_PARAM_JOURNEYS": ",".join(ids)}
         with patch.dict(os.environ, env, clear=True), \
              patch.object(journeys, "BOG84_WORKLOAD_MOUNT", work / "unmounted"), \
              patch.object(journeys.subprocess, "check_output", return_value="overlay\n"), \
@@ -92,6 +98,8 @@ class JourneysTest(unittest.TestCase):
         for entry in report["suites"]:
             self.assertIn("bog-84-workload claim", entry["diagnostic"])
             self.assertIn(f"{work} is overlay", entry["diagnostic"])
+            if entry["name"] in journeys.BOG84_O4_JOURNEYS:
+                self.assertIn("infrastructure/check_bog84_o4_job.sh", entry["diagnostic"])
         self.assertFalse((work / "passed").exists())
 
     def test_bog84_local_intake_preflight_proceeds_to_frozen_entrypoint_on_ext4(self):
@@ -2243,6 +2251,16 @@ class JourneysTest(unittest.TestCase):
                     worker_root_env=mount_alias, standard_mount=mount_alias is None,
                 )
 
+    def test_bog84_o4_controller_workdir_can_name_the_full_claim(self):
+        mount = Path(self.tmp.name).resolve() / "workload"
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=sorted(journeys.BOG84_O4_JOURNEYS), worker_layout=True,
+            worker_root_env=None, standard_mount=True,
+            job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(mount)},
+        )
+
     def test_bog84_o4_reaches_workload_setup_with_explicit_ext4_and_no_workload_alias(self):
         native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
         self.check_bog84_workload_setup(
@@ -2319,6 +2337,7 @@ class JourneysTest(unittest.TestCase):
             journey = args[args.index("--journey") + 1]
             assert work.parent == Path(os.environ["EXPECTED_SCRATCH_ROOT"])
             assert os.environ["SLIPWAY_PARAM_BOG84_WORKDIR"] == str(work)
+            assert os.environ["GOTMPDIR"] == str(work)
             sys.path.insert(0, str(Path(script).parent))
             import bench
             import search
