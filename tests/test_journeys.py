@@ -3862,7 +3862,15 @@ class JourneysTest(unittest.TestCase):
         commands = {
             "id": "echo 0",
             "hostname": 'echo "${TEST_HOSTNAME:-bog-linux-01}"',
-            "findmnt": 'echo "${TEST_FILESYSTEM:-ext4}"',
+            "findmnt": dedent("""
+                case "$3:$5" in
+                    FSTYPE:*/scratch) echo ext4 ;;
+                    FSTYPE:*) echo "${TEST_FILESYSTEM:-ext4}" ;;
+                    ID:*/scratch) echo "${TEST_SCRATCH_MOUNT_ID:-31}" ;;
+                    ID:*) echo 31 ;;
+                    *) exit 2 ;;
+                esac
+                """),
             "setpriv": '[ "$1 $2 $3 $4" = "--reuid=65532 --regid=65532 --clear-groups --no-new-privs" ] || exit 3\n'
                        'shift 4\nexec "$@"',
             "timeout": 'shift 3\nexec "$@"',
@@ -3880,7 +3888,21 @@ class JourneysTest(unittest.TestCase):
         overlay = subprocess.run(scratch_check, cwd=base, env=dict(env, TEST_FILESYSTEM="overlay"),
                                  capture_output=True, text=True, timeout=5)
         self.assertEqual(overlay.returncode, 2, overlay.stdout + overlay.stderr)
-        self.assertIn("is on overlay and requires ext4", overlay.stderr)
+        self.assertIn(f"{base} is on overlay and requires ext4", overlay.stderr)
+        for action in ("--check-scratch", "--scratch-only"):
+            with self.subTest(action=action):
+                nested = subprocess.run(["sh", str(provisioner), action], cwd=base,
+                                        env=dict(env, TEST_SCRATCH_MOUNT_ID="32"),
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(nested.returncode, 2, nested.stdout + nested.stderr)
+                self.assertIn(f"{base / 'scratch'} must be on the same mount as the local PV root {base}",
+                              nested.stderr)
+        # Expose the qualified scratch subdirectory as the verifier's claim mount.
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        self.check_bog84_workload_setup(
+            (("native", 0),) if native else (("400000", 4),), native=native,
+            selected_ids=[journeys.BOG84_INTAKE], standard_mount=True, workload=base / "scratch",
+        )
         command = ["sh", str(provisioner), "--check-o2"]
         missing = subprocess.run(command, cwd=base, env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)

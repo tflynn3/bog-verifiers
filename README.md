@@ -100,6 +100,9 @@ If the qualified worker's ext4 disk is mounted elsewhere, set
 `BOG84_WORKLOAD_ROOT` to a dedicated directory on that disk when running the
 host provisioner and when rendering storage or checking the Job. The claim
 still exposes its `scratch` subdirectory at `/bog-workload` in the pod.
+Place the ext4 mount at or above the workload root. The local PV binds the
+root before resolving `scratch`, so a separate mount at `scratch` is outside
+the bind. Worker preflight checks both paths before a retry.
 If the default mount is absent and the Job still passes
 `BOG84_WORKDIR=/bog-workload`, the runner can use a qualified alternate
 claim mount named by `BOG84_O4_WORKLOAD` or a verifier-visible

@@ -41,7 +41,19 @@ as_verifier() {
     setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs "$@"
 }
 
+require_scratch_layout() {
+    # Kubernetes binds the local PV root before resolving the scratch subPath.
+    # A separate mount at scratch can hide what that nonrecursive bind exposes.
+    require_ext4 "$root"
+    require_ext4 "$root/scratch"
+    root_mount=$(findmnt -n -o ID --target "$root") || fail "cannot inspect mount for $root"
+    scratch_mount=$(findmnt -n -o ID --target "$root/scratch") || fail "cannot inspect mount for $root/scratch"
+    [ -n "$root_mount" ] && [ "$root_mount" = "$scratch_mount" ] ||
+        fail "$root/scratch must be on the same mount as the local PV root $root"
+}
+
 check_scratch() {
+    require_scratch_layout
     as_verifier sh -c 'p=$(mktemp -d "$1/.probe.XXXXXXXX") && rmdir "$p"' sh "$root/scratch" ||
         fail "UID 65532 cannot create private scratch in $root/scratch"
 }
@@ -68,8 +80,6 @@ case "$1" in
     case "${source##*/}" in
         ''|.|..|scratch|tools|density) fail "expected a dedicated density staging directory" ;;
     esac
-    require_ext4 "$root"
-    require_ext4 "$root/scratch"
     check_scratch
     load_density_check
     bog84_check_density "$source" || exit 2
@@ -88,14 +98,13 @@ PY
     exit 0
     ;;
 --check-scratch)
-    require_ext4 "$root/scratch"
     check_scratch
     printf 'Verified ext4 scratch for UID 65532 at %s\n' "$root/scratch"
     exit 0
     ;;
 --check-o4|--check-o2|--check-o2-j2|--check-o2-j3)
     failed=0
-    (require_ext4 "$root/scratch"; check_scratch) || failed=2
+    (check_scratch) || failed=2
     if [ "$1" != --check-o2-j3 ]; then
         (check_clickhouse "$root/tools/clickhouse") || failed=2
     fi
@@ -118,10 +127,10 @@ if [ -e "$root" ]; then
 else
     require_ext4 "$(dirname -- "$root")"
 fi
-install -d -m 0755 -o 0 -g 0 "$root"
 if [ -e "$root/scratch" ]; then
-    require_ext4 "$root/scratch"
+    require_scratch_layout
 fi
+install -d -m 0755 -o 0 -g 0 "$root"
 install -d -m 0700 -o 65532 -g 65532 "$root/scratch"
 
 check_scratch
