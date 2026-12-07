@@ -487,9 +487,12 @@ To submit a retry from a failed Job that still exists, use
 Job's source lease and init containers, when present. After the Job is
 collected, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks`.
 Both commands accept the repository and image overrides above. Set
-`BOG84_RETRY_KUBECONFIG` for the destination cluster. The command reads from
-the current context, checks the destination worker and claim, dry-runs Job
-and Pod admission, then submits and prints the new Job name.
+`BOG84_RETRY_KUBECONFIG` for the destination cluster, or set
+`BOG84_RETRY_CONTEXT` to select a benchmark context from the same kubeconfig.
+When both are set, the context is selected from the destination kubeconfig.
+The command recovers the manifest from the current source context, then uses
+the destination for storage provisioning, Job and Pod admission checks, and
+submission. It prints the new Job name.
 
 Both retry commands require `BOG84_RETRY_WORKER_SSH` to reach
 the physical `bog-linux-01` worker with `sudo -n`. If Kubernetes uses a

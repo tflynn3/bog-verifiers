@@ -2,8 +2,19 @@
 # Provision or check Bog 8.4 verifier Jobs and prepare qualified retries.
 set -eu
 
+kube_api() {
+    if [ -n "${BOG84_KUBE_CONTEXT:-}" ]; then
+        set -- "--context=$BOG84_KUBE_CONTEXT" "$@"
+    fi
+    kubectl "$@"
+}
+
 get_workload_claim() {
-    kubectl --request-timeout=5s -n "$1" get pvc bog-84-workload --ignore-not-found -o json
+    kube -n "$1" get pvc bog-84-workload --ignore-not-found -o json
+}
+
+kube() {
+    kube_api --request-timeout=5s "$@"
 }
 
 ensure_workload_claim() {
@@ -55,9 +66,12 @@ case "${1:-}" in
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
     fi
+    if [ -n "${BOG84_RETRY_CONTEXT:-}" ]; then
+        export BOG84_KUBE_CONTEXT=$BOG84_RETRY_CONTEXT
+    fi
     ensure_workload_claim "$objective" "$destination" || exit 2
     BOG84_RETRY_REPAIR_SCRATCH=$repair_scratch "$0" "--preflight-$objective" "$destination" "$manifest_file" >&2 || exit 2
-    kubectl --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
+    kube_api --request-timeout=10s -n "$destination" create -f "$manifest_file" -o name || exit 2
     exit 0
     ;;
 esac
@@ -266,10 +280,6 @@ journey_params='
             $mount != null and any($pod.volumes[]?; .name == $mount.name)
         end;
 '
-kube() {
-    kubectl --request-timeout=5s "$@"
-}
-
 check_worker_inputs() {
     infra=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || return 2
     probe_host=$worker
@@ -403,7 +413,7 @@ if "$provision"; then
     printf '%s\n' "$objects" | kube apply --dry-run=server -f - >/dev/null || exit 2
     check_worker_inputs --scratch-only || exit 2
     printf '%s\n' "$objects" | kube apply -f - || exit 2
-    kubectl --request-timeout=20s -n "$namespace" wait --for=jsonpath='{.status.phase}'=Bound --timeout=15s \
+    kube_api --request-timeout=20s -n "$namespace" wait --for=jsonpath='{.status.phase}'=Bound --timeout=15s \
         pvc/bog-84-workload || exit 2
 fi
 
@@ -477,7 +487,7 @@ if ! "$standalone"; then
                 env:[{name:"BOG84_WORKLOAD_NODE", value:$worker, valueFrom:null}]}]}}}}
         ') || exit 2
         kube -n kslip-system patch deployment/kslip-controller --type=strategic -p "$controller_patch" || exit 2
-        kubectl --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
+        kube_api --request-timeout=60s -n kslip-system rollout status deployment/kslip-controller --timeout=60s || exit 2
     else
         kube -n kslip-system rollout status deployment/kslip-controller --timeout=5s || failed=1
     fi
@@ -983,7 +993,7 @@ if "$runtime"; then
         exit 2
     fi
     pod=$(printf '%s\n' "$live_pod" | jq -er '.metadata.name') || exit 2
-    kubectl --request-timeout=15s -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
+    kube_api --request-timeout=15s -n "$namespace" exec "$pod" -c verify -- python3 -B -c '
 import os
 import re
 import subprocess

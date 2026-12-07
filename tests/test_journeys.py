@@ -1384,6 +1384,23 @@ class JourneysTest(unittest.TestCase):
         kubectl = source.parent / "kubectl"
         kubectl.write_text(dedent("""\
             #!/bin/sh
+            case "$1" in
+                --context=benchmark-context)
+                    [ "${KUBECONFIG:-}" = shared-config ] || exit 94
+                    shift
+                    case "$*" in *" -n kagent "*) exit 94 ;; esac
+                    KUBECONFIG=destination-config
+                    ;;
+                --context=*) exit 94 ;;
+                *)
+                    if [ "${KUBECONFIG:-}" = shared-config ]; then
+                        case "$*" in
+                            *" -n kagent get workflowrun "*|"patch --local "*) ;;
+                            *) exit 94 ;;
+                        esac
+                    fi
+                    ;;
+            esac
             case "$*" in
                 "--request-timeout=5s -n kagent get job -o json -- o4-old")
                     [ "${KUBECONFIG:-}" != destination-config ] || exit 97
@@ -1826,6 +1843,18 @@ class JourneysTest(unittest.TestCase):
             with self.subTest(destination_claim=state):
                 bootstrap = dict(submit_env, INITIAL_CLAIM_STATE=state, PENDING_CLAIM=initial,
                                  STORAGE_ADMISSION=str(storage_admission), STORAGE_APPLIED=str(storage_applied))
+                if state == "missing":
+                    # Recover from the source context, then perform every API
+                    # operation through a second context in the same kubeconfig.
+                    bootstrap.update(KUBECONFIG="shared-config", BOG84_RETRY_KUBECONFIG="",
+                                     BOG84_RETRY_CONTEXT="benchmark-context")
+                    wrong_context = subprocess.run(
+                        submit, env=dict(bootstrap, BOG84_RETRY_CONTEXT="unknown"),
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(wrong_context.returncode, 2)
+                    self.assertFalse(storage_applied.exists())
+                    self.assertFalse(submitted_file.exists())
                 submitted = subprocess.run(submit, env=bootstrap, check=True,
                                            capture_output=True, text=True, timeout=5)
                 self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")
