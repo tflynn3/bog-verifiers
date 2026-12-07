@@ -448,11 +448,27 @@ class JourneysTest(unittest.TestCase):
         ids, malformed = journeys.requested_journeys(env["KSLIP_PARAM_JOURNEYS"])
         self.assertEqual(malformed, [])
         self.assertEqual(ids, ["bog/8.4/O2/J1", journeys.BOG84_RAW_SEARCH, journeys.BOG84_DENSITY])
+        self.assertEqual(env["KSLIP_PARAM_BOG84_WORKDIR"], "/bog-workload")
+        self.assertEqual(env["KSLIP_PARAM_BOG84_CLICKHOUSE"], "/bog-tools/clickhouse")
+        self.assertEqual(env["KSLIP_PARAM_BOG84_DENSITY"], "/fixtures/density")
         quota = str(int(container["resources"]["limits"]["cpu"]) * 100000)
         self.check_bog84_workload_setup((("100000", 4), (quota, 4)),
                                         selected_ids=[journeys.BOG84_RAW_SEARCH], job_env=env)
         density, = (mount for mount in container["volumeMounts"] if mount["mountPath"] == "/fixtures/density")
         self.check_bog84_density_launch(job_env=env, bundle_subpath=density["subPath"])
+
+        # The reported failure loses both requirements in a single Job.
+        cpu_limit = container["resources"]["limits"]["cpu"]
+        container["resources"]["limits"]["cpu"] = "1"
+        container["volumeMounts"].remove(density)
+        invalid = Path(self.tmp.name) / "unprovisioned-o2.json"
+        invalid.write_text(json.dumps(job))
+        rejected = subprocess.run([checker, "--manifest", invalid], capture_output=True, text=True, timeout=5)
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("cpuLimit=1", rejected.stderr)
+        self.assertIn("O2/J3 requires the density bundle at /fixtures/density", rejected.stderr)
+        container["resources"]["limits"]["cpu"] = cpu_limit
+        container["volumeMounts"].append(density)
 
         # O2 benchmark workspace checks still apply when a release Job selects other objectives.
         next(item for item in container["env"] if item["name"] == "KSLIP_PARAM_JOURNEYS")["value"] += ",bog/8.4/O3/J1"
@@ -3759,6 +3775,11 @@ class JourneysTest(unittest.TestCase):
             cases.append(("", admitted_path, bundle, missing_mount, reached, True))
         for canonical, managed, default_mount, worker_bundle, expected, launched in cases:
             launch_env = dict(job_env or {})
+            if default_mount == missing_mount:
+                # These cases simulate a native worker, using the patched
+                # worker bundle path in place of the retained Job's host root.
+                launch_env.update(BOG84_WORKLOAD_ROOT="", KSLIP_PARAM_BOG84_WORKLOAD_ROOT="",
+                                  SLIPWAY_PARAM_BOG84_WORKLOAD_ROOT="")
             for name in ("SLIPWAY_PARAM_BOG84_WORKDIR", "KSLIP_PARAM_BOG84_WORKDIR"):
                 if launch_env.get(name) == "/bog-workload":
                     launch_env[name] = str(bundle.parent)

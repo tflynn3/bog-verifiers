@@ -307,9 +307,11 @@ infrastructure/check_bog84_o4_job.sh --runtime kagent NEW_JOB
 ```
 
 The managed preflight compares the running controller configuration with the
-expected image digest and checks the worker and fixture bundle. Submit a fresh managed run
-after rollout and use its Job name for the runtime check, which verifies actual
-CPU quota, affinity and mounted inputs.
+expected image digest and checks the worker and fixture bundle. The patched controller
+maps retained O2 paths under a configured `BOG84_WORKLOAD_ROOT` to the Job's
+scratch, ClickHouse and density mounts. Submit a fresh managed run after rollout
+and use its Job name for the runtime check, which verifies actual CPU quota,
+affinity and mounted inputs.
 
 For a standalone retry, export the failed
 Job to a cluster with the qualified worker and bound claim. The retry keeps
