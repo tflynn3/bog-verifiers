@@ -1385,6 +1385,11 @@ class JourneysTest(unittest.TestCase):
         kubectl.write_text(dedent("""\
             #!/bin/sh
             case "$1" in
+                --context=source-context)
+                    [ "${KUBECONFIG:-}" = source-config ] || exit 94
+                    shift
+                    case "$*" in *" -n kagent get workflowrun "*) ;; *) exit 94 ;; esac
+                    ;;
                 --context=benchmark-context)
                     [ "${KUBECONFIG:-}" = shared-config ] || exit 94
                     shift
@@ -1855,6 +1860,11 @@ class JourneysTest(unittest.TestCase):
                     self.assertEqual(wrong_context.returncode, 2)
                     self.assertFalse(storage_applied.exists())
                     self.assertFalse(submitted_file.exists())
+                else:
+                    # An explicit source context may not exist in the separate
+                    # destination kubeconfig, whose current context is qualified.
+                    bootstrap.update(KUBECONFIG="source-config", BOG84_KUBE_CONTEXT="source-context",
+                                     BOG84_RETRY_KUBECONFIG="destination-config", BOG84_RETRY_CONTEXT="")
                 submitted = subprocess.run(submit, env=bootstrap, check=True,
                                            capture_output=True, text=True, timeout=5)
                 self.assertEqual(submitted.stdout, "job.batch/recovered-o4\n")

@@ -65,6 +65,9 @@ case "${1:-}" in
     BOG84_RETRY_NAMESPACE=$destination "$0" "$@" > "$manifest_file" || exit 2
     if [ -n "${BOG84_RETRY_KUBECONFIG:-}" ]; then
         export KUBECONFIG=$BOG84_RETRY_KUBECONFIG
+        # The source context belongs to the source kubeconfig. Use the
+        # destination's current context unless a retry context is supplied.
+        unset BOG84_KUBE_CONTEXT
     fi
     if [ -n "${BOG84_RETRY_CONTEXT:-}" ]; then
         export BOG84_KUBE_CONTEXT=$BOG84_RETRY_CONTEXT

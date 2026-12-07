@@ -489,7 +489,8 @@ collected, use `--retry-o4-run kagent WORKFLOWRUN o4 benchmarks`.
 Both commands accept the repository and image overrides above. Set
 `BOG84_RETRY_KUBECONFIG` for the destination cluster, or set
 `BOG84_RETRY_CONTEXT` to select a benchmark context from the same kubeconfig.
-When both are set, the context is selected from the destination kubeconfig.
+With a separate kubeconfig, the retry uses its current context unless
+`BOG84_RETRY_CONTEXT` selects another context in that file.
 The command recovers the manifest from the current source context, then uses
 the destination for storage provisioning, Job and Pod admission checks, and
 submission. It prints the new Job name.
