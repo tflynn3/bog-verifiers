@@ -1038,6 +1038,25 @@ class JourneysTest(unittest.TestCase):
             rejection = subprocess.run(recovered_command, env=workflow_env,
                                        capture_output=True, text=True, timeout=5)
             self.assertEqual((rejection.returncode, rejection.stdout), (2, ""))
+
+        code, summary = journeys.summarize([
+            {"name": "bog/8.4/O1/J1", "status": "rejected", "diagnostic": "allocation " * 38},
+            {"name": "bog/8.4/O1/J2", "status": "rejected", "diagnostic": "recovery " * 44},
+            {"name": journeys.BOG84_INTAKE, "status": "infra_error", "diagnostic": "workspace is overlay"},
+        ])
+        self.assertEqual(code, 1)
+        self.assertIn("bog/8.4/O1/J2: recovery", summary)
+        diagnostic = rejected + summary
+        self.assertGreater(len(diagnostic), 600)
+        verification["attempts"] = [{"outcome": "Rejected", "diagnostic": diagnostic[:600]}]
+        workflow_file.write_text(json.dumps(workflow))
+        recovered = subprocess.run(recovered_command, env=workflow_env, check=True,
+                                   capture_output=True, text=True, timeout=5)
+        [recovered_verify] = json.loads(recovered.stdout)["spec"]["template"]["spec"]["containers"]
+        retry_env = {item["name"]: item["value"] for item in recovered_verify["env"]}
+        self.assertEqual(retry_env["SLIPWAY_PARAM_JOURNEYS"], params["journeys"])
+        self.check_bog84_workload_setup((("400000", 4),), selected_ids=[journeys.BOG84_INTAKE], job_env=retry_env)
+
         verification["attempts"] = [{
             "outcome": "Rejected",
             "diagnostic": rejected + "bog/8.4/O1/J1: expected at least 25% of baseline local allocation"

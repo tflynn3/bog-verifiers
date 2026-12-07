@@ -563,6 +563,11 @@ def summarize(results):
         detailed.extend(r for r in failed if r["name"] != bog83_j1.JOURNEY)
         parts = [f"{r['name']}: {r['diagnostic']}" for r in detailed]
         other_broken = [r["name"] for r in broken if r["name"] != bog83_j1.JOURNEY]
+        if BOG84_INTAKE in other_broken:
+            # Keep the O1 retry signal ahead of sibling diagnostics that
+            # can fill the retained WorkflowRun diagnostic.
+            other_broken.remove(BOG84_INTAKE)
+            parts.insert(0, f"1 journey(s) could not run: {BOG84_INTAKE}")
         if other_broken:
             parts.append(f"{len(other_broken)} journey(s) could not run: " + ", ".join(other_broken))
         return 1, "; ".join(parts)

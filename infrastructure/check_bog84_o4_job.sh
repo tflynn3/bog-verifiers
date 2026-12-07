@@ -554,9 +554,10 @@ if [ -n "$prepare" ]; then
                 ($attempt.outcome == "Rejected" and
                  # The aggregate exit remains a rejection when a sibling fails.
                  # Recover only when the summary identifies an affected journey.
-                 (($attempt.diagnostic // "") |
-                  capture("; [0-9]+ journey\\(s\\) could not run: (?<ids>[^;]+)[[:space:]]*$") |
-                  .ids | split(",") | map(gsub("^\\s+|\\s+$"; "")) |
+                 (($attempt.diagnostic // "") as $diagnostic |
+                   [($diagnostic | capture("^Bog [0-9a-f]{40} rejected in journeys \\(suites=[0-9]+\\): 1 journey\\(s\\) could not run: (?<id>bog/8[.]4/O1/J3); ") | .id),
+                    ($diagnostic | capture("; [0-9]+ journey\\(s\\) could not run: (?<ids>[^;]+)[[:space:]]*$") | .ids | split(",")[])] |
+                  map(gsub("^\\s+|\\s+$"; "")) |
                   any(.[]; . as $id | ($selected | index($id)) != null and
                       (($prepare == "o1" and $id == "bog/8.4/O1/J3") or
                        ($prepare == "o2" and ($id == "bog/8.4/O2/J2" or $id == "bog/8.4/O2/J3")) or
