@@ -278,7 +278,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
             # alias. Keep the explicit directory first and qualify its child
             # independently if the root is an unwritable mount or on overlay.
             roots.append(mount / "scratch")
-    worker_scratch = bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH)
+    # A retained run can name a custom root even when the destination uses
+    # the standard worker directory on its root filesystem.
+    worker_scratch = (bog84_worker_path(os.environ, BOG84_WORKER_SCRATCH), BOG84_WORKER_SCRATCH)
     # A claim bind can still identify the qualified scratch when a retained
     # workdir points outside every currently configured workload root.
     roots.extend(bog84_mounted_workload(os.environ, "scratch"))
@@ -298,10 +300,9 @@ def bog84_intake_workspace(work=None, *, staging=False):
         roots.extend(fallback_roots)
         # Native workers can expose the provisioner's scratch directly. Probe
         # Linux's standard temporary directories independently of overlay TMPDIR.
-        roots.extend((worker_scratch, *standard_roots))
+        roots.extend((*worker_scratch, *standard_roots))
     else:
-        # A native retry can see provisioned scratch directly.
-        roots.append(worker_scratch)
+        roots.extend(worker_scratch)
     checked = []
     # A retained workdir can still exist on an unqualified filesystem, such
     # as overlay or a memory-backed emptyDir. Try verifier-provided paths in

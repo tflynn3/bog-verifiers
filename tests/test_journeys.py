@@ -3004,6 +3004,22 @@ class JourneysTest(unittest.TestCase):
             job_env={"KSLIP_PARAM_BOG84_WORKDIR": str(Path(self.tmp.name) / "retired-worker")},
         )
 
+    def test_bog84_o1_j3_uses_standard_worker_scratch_after_custom_root_relocation(self):
+        base = Path(self.tmp.name).resolve()
+        retired_root = base / "retired-worker"
+        mountinfo = base / "mountinfo"
+        mountinfo.write_text("31 22 8:1 / / rw - ext4 /dev/sda1 rw\n")
+        native = os.environ.get("BOG84_NATIVE_SMOKE") == "1"
+        with patch.object(journeys, "LINUX_MOUNTINFO", mountinfo):
+            self.check_bog84_workload_setup(
+                (("native", 0),) if native else (("400000", 4),), native=native,
+                selected_ids=[journeys.BOG84_INTAKE], fallback="BOG84_WORKER_SCRATCH",
+                job_env={"KSLIP_PARAM_BOG84_WORKLOAD_ROOT": str(retired_root),
+                         "KSLIP_PARAM_BOG84_WORKDIR": str(retired_root / "scratch"),
+                         "BOG84_O4_WORKLOAD": "", "TMPDIR": "", "GOTMPDIR": "", "TMP": "", "TEMP": "",
+                         "SLIPWAY_PARAM_ARTIFACT_DIR": "", "KSLIP_PARAM_ARTIFACT_DIR": ""},
+            )
+
     def test_bog84_o1_j3_reaches_frozen_entrypoint_after_existing_overlay_override(self):
         overlay = Path(self.tmp.name).resolve() / "retained"
         overlay.mkdir()
